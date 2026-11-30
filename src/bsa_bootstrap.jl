@@ -8,6 +8,7 @@ using Logging
 using Base.Threads
 using ProgressMeter
 using DataProcessforDQMC: round_error, format_value_error, iqr_fence_filter, compute_cr_m2_covariance
+using ..GPCollapse: CollapseDataset, collapse_start, collapse_param_names
 
 # Import BSACore from parent scope (must be included before this module)
 import ..BSACore
@@ -319,49 +320,6 @@ function filter_problem_data(problem::BSAProblem)
 end
 
 """
-    write_bootstrap_dataset(problem, L_vals, x_sample, y_sample, y_err, path)
-
-Write one bootstrap realisation to disk in the input format expected by BSA.
-
-# Arguments
-- `problem`: BSAProblem defining the FSS problem
-- `L_vals`: Vector of system sizes for each data point
-- `x_sample`: Bootstrap resampled X values
-- `y_sample`: Bootstrap resampled Y values (no pre-scaling, BSA handles L^c2)
-- `y_err`: Y error bars (already resampled or original)
-- `path`: Output file path for BSA input
-
-# Design
-X values are written directly without transformation.
-For R-dependent FSS, use c1=0 in BSAParameters so that BSA uses X directly.
-Y and Y_err are written directly without scaling,
-as BSA fitting parameters (c2_init, c2_fixed) control the L^c2 scaling.
-"""
-function write_bootstrap_dataset(problem::BSAProblem,
-                                 L_vals::Vector{Int},
-                                 x_sample::Vector{Float64},
-                                 y_sample::Vector{Float64},
-                                 y_err::Vector{Float64},
-                                 path::String)
-    open(path, "w") do io
-        println(io, "# Bootstrap sample")
-        println(io, "# L\tX\tObservable\tError")
-        prev_L = nothing
-        for idx in eachindex(L_vals)
-            L_val = L_vals[idx]
-            x_val = x_sample[idx]        # Write X directly without transformation
-            y_val = y_sample[idx]        # No scaling - BSA handles L^c2
-            err_val = abs(y_err[idx])    # No scaling - consistent with y_val
-            if prev_L !== nothing && L_val != prev_L
-                println(io)
-            end
-            prev_L = L_val
-            @printf(io, "%6d\t% .9e\t% .9e\t% .9e\n", L_val, x_val, y_val, err_val)
-        end
-    end
-end
-
-"""
     randomise_parameters(params, cfg)
 
 Apply random jitter to all configured parameters before a bootstrap iteration.
@@ -436,7 +394,8 @@ function bootstrap_bsa_analysis(problem::BSAProblem,
         Random.seed!(cfg.seed)
     end
 
-    tmp_dir = prepare_temp_dir(cfg)
+    # Only the external executable needs scratch files
+    tmp_dir = bsa_cfg.backend === :cli ? prepare_temp_dir(cfg) : nothing
     samples = Dict{String,Float64}[]
     successes = 0
 
@@ -471,60 +430,41 @@ function bootstrap_bsa_analysis(problem::BSAProblem,
             y_sample = y_vals .+ y_err .* randn(length(y_vals))
             params = randomise_parameters(start_centers_struct, cfg)
 
-            # Use thread ID to avoid file conflicts
-            tid = threadid()
-            temp_fss = joinpath(tmp_dir, "bootstrap_$(n)_t$(tid).dat")
-            temp_op = joinpath(tmp_dir, "bootstrap_$(n)_t$(tid).op")
-            temp_log = joinpath(tmp_dir, "bootstrap_$(n)_t$(tid).log")
-
-            try
-                # By default, each sample is an exact observation; optionally add relative error.
-                y_sample_err = abs.(y_sample) .* rel_err
-                write_bootstrap_dataset(problem, L_vals, x_sample, y_sample, y_sample_err, temp_fss)
-                success = BSACore.run_bsa_analysis(bsa_cfg, params, temp_fss, temp_op, temp_log; silent=true)
-                if success && isfile(temp_op)
-                    metadata, _ = BSACore.parse_bsa_output(temp_op)
-                    param_dict_full = BSACore.extract_parameter_dict(metadata)
-                    # Extract only values (without errors) for bootstrap sampling
-                    param_dict = Dict{String,Float64}(k => v[1] for (k, v) in param_dict_full)
-                    if !isempty(param_dict)
-                        lock(samples_lock) do
-                            push!(samples, param_dict)
-                        end
-                        atomic_add!(successes_atomic, 1)
-                    elseif cfg.keep_failed
-                        lock(samples_lock) do
-                            push!(samples, param_dict)
-                        end
-                    end
-                elseif cfg.keep_failed
-                    lock(samples_lock) do
-                        push!(samples, Dict{String,Float64}())
-                    end
+            # By default, each sample is an exact observation; optionally add relative error.
+            y_sample_err = abs.(y_sample) .* rel_err
+            out = BSACore.run_bsa_fit(bsa_cfg, params, L_vals, x_sample, y_sample, y_sample_err;
+                                      workdir=tmp_dir)
+            param_dict = out === nothing ? Dict{String,Float64}() :
+                Dict{String,Float64}(k => v[1] for (k, v) in BSACore.extract_parameter_dict(out[1]))
+            if !isempty(param_dict)
+                lock(samples_lock) do
+                    push!(samples, param_dict)
                 end
-            finally
-                for f in (temp_fss, temp_op, temp_log)
-                    isfile(f) && rm(f; force=true)
+                atomic_add!(successes_atomic, 1)
+            elseif cfg.keep_failed
+                lock(samples_lock) do
+                    push!(samples, param_dict)
                 end
             end
-            
+
             # Update progress bar (thread-safe)
             next!(progress)
         end
     finally
-        cleanup_temp_dir(cfg, tmp_dir)
+        tmp_dir === nothing || cleanup_temp_dir(cfg, tmp_dir)
     end
     
-    successes = successes_atomic[]
+    return summarize_bootstrap(samples, successes_atomic[], cfg.n_samples)
+end
 
+# Robust statistics + console summary shared by the single and joint bootstrap.
+function summarize_bootstrap(samples::Vector{Dict{String,Float64}}, successes::Int, n_samples::Int)
     if isempty(samples)
         @error "No successful bootstrap samples"
         return nothing
     end
-
     param_means, param_stds = compute_statistics(samples)
-
-    result = BootstrapResult(param_means, param_stds, successes, cfg.n_samples, samples)
+    result = BootstrapResult(param_means, param_stds, successes, n_samples, samples)
 
     println("="^60)
     println("Bootstrap results summary (raw parameters)")
@@ -535,8 +475,76 @@ function bootstrap_bsa_analysis(problem::BSAProblem,
     @printf("\nSuccess rate: %.1f%%\n", success_rate(result) * 100)
     println("Use extract_physical_params() to convert to physical quantities (Uc, ν, η)")
     println("="^60 * "\n")
-
     return result
+end
+
+"""
+    bootstrap_bsa_analysis(problems::AbstractVector{BSAProblem}, cfg, bsa_cfg, start_centers)
+
+Joint multi-observable bootstrap: every trial resamples each problem independently
+(`y ± y_err`, `x ± x_err`) and fits all of them together with shared `Tc, c1[, c3]`
+(taken from `start_centers[1]`) and per-observable `c2, θ` (from `start_centers[d]`),
+via `fit_bsa_collapse` (either backend).
+
+Sample keys follow `collapse_param_names`: `Tc`, `c1`, (`c3`), then `c2_0`, `theta0_0`, …
+for observable 0, `c2_1`, … for observable 1 (0-based, as in `new_bfss-rs`).
+"""
+function bootstrap_bsa_analysis(problems::AbstractVector{BSAProblem},
+                                cfg::BootstrapConfig,
+                                bsa_cfg::BSACore.BSAConfig,
+                                start_centers::AbstractVector)
+    length(problems) == length(start_centers) ||
+        throw(ArgumentError("need one start center per problem"))
+    rel_err = Float64(cfg.y_sample_relative_error)
+    (isfinite(rel_err) && rel_err >= 0) ||
+        throw(ArgumentError("BootstrapConfig.y_sample_relative_error must be a finite, non-negative value"))
+    datas = filter_problem_data.(problems)
+    if any(isempty, datas)
+        @error "No data points available after filtering for at least one problem"
+        return nothing
+    end
+    centers = BSACore.ensure_parameters.(start_centers)
+    correction = BSACore.gp_correction(bsa_cfg)
+    names = collapse_param_names(correction, length(problems))
+    cfg.seed !== nothing && Random.seed!(cfg.seed)
+
+    cols = [(L = Float64.(d.L), x = Float64.(d[:, p.x_col]), y = Float64.(d[:, p.y_col]),
+             dy = Float64.(d[:, p.y_err_col]),
+             dx = p.x_err_col === nothing ? zeros(nrow(d)) : Float64.(d[:, p.x_err_col]))
+            for (p, d) in zip(problems, datas)]
+
+    println("="^60)
+    println("Joint bootstrap BSA analysis: ", join((p.name for p in problems), " + "))
+    println("Number of bootstrap samples: $(cfg.n_samples) on $(nthreads()) thread(s)")
+    println("="^60)
+
+    samples = Dict{String,Float64}[]
+    samples_lock = ReentrantLock()
+    successes = Atomic{Int}(0)
+    progress = Progress(cfg.n_samples, desc="Joint bootstrap: ", barglyphs=BarGlyphs("[=> ]"), barlen=50)
+    @threads for n in 1:cfg.n_samples
+        sets = map(cols) do c
+            y = c.y .+ c.dy .* randn(length(c.y))
+            CollapseDataset(c.L, c.x .+ c.dx .* randn(length(c.x)), y, abs.(y) .* rel_err)
+        end
+        ps = [randomise_parameters(c, cfg) for c in centers]
+        start = collapse_start(ps; correction=correction,
+                               Tc_init=ps[1].Tc_init, c1_init=ps[1].c1_init, c3_init=ps[1].c3_init,
+                               Tc_fixed=ps[1].Tc_fixed, c1_fixed=ps[1].c1_fixed, c3_fixed=ps[1].c3_fixed)
+        fit = BSACore.fit_bsa_collapse(bsa_cfg, sets, start)
+        if fit.ok
+            lock(samples_lock) do
+                push!(samples, Dict{String,Float64}(zip(names, fit.params)))
+            end
+            atomic_add!(successes, 1)
+        elseif cfg.keep_failed
+            lock(samples_lock) do
+                push!(samples, Dict{String,Float64}())
+            end
+        end
+        next!(progress)
+    end
+    return summarize_bootstrap(samples, successes[], cfg.n_samples)
 end
 
 ## -------------------------------------------------------------------------- ##
@@ -682,7 +690,7 @@ end
 Prepare Bootstrap analysis results for plotting with `plot_bsa_data_collapse`.
 
 This function:
-1. Runs BSA with all parameters fixed to bootstrap means
+1. Evaluates the model (`bsa_cfg.backend`) with all parameters fixed to bootstrap means
 2. **Injects Bootstrap errors into metadata** (overwriting MC errors from single BSA fit)
 3. **Generates formatted physical quantities** with proper significant digits based on error-of-std
 4. Returns data ready for `plot_bsa_data_collapse`
@@ -698,7 +706,7 @@ This function:
 - `problem`: BSAProblem providing data and x_transform
 - `result`: BootstrapResult containing param_means and param_stds (Bootstrap errors)
 - `bsa_cfg`: BSAConfig for BSA settings (including xscale for plotting range)
-- `temp_dir`: Temporary directory (auto-created if nothing)
+- `temp_dir`: Scratch directory for `backend=:cli` (a fresh temporary directory if nothing)
 - `critical_param_name`: Physical name for critical point (default: "Uc")
 - `eta_type`: Interpretation of c2 (:none, :eta_psi, :eta_phi). Also drives χ² routing in
   Step 6b: `:eta_phi` folds the m²-R C(0)-covariance (`m2R_covariance`) into σ²_eff
@@ -738,168 +746,140 @@ function prepare_bootstrap_plot_data(
     eta_type::Symbol=:none,
     base_params=nothing
 )
-    # Prepare temporary directory
-    cleanup_needed = (temp_dir === nothing)
-    working_dir = cleanup_needed ? mktempdir() : temp_dir
-    if !cleanup_needed && !isdir(working_dir)
-        mkpath(working_dir)
+    # Step 1: Extract bootstrap mean parameters (unambiguous: Tc, c1, c2, c3)
+    param_means = result.param_means
+    
+    # Step 2: Build BSAParameters with all fitting params fixed to bootstrap means
+    recon_params = BSACore.BSAParameters(
+        Tc_init = param_means["Tc"],
+        Tc_fixed = true,
+        c1_init = param_means["c1"],
+        c1_fixed = true,
+        c2_init = get(param_means, "c2", 0.1),
+        c2_fixed = haskey(param_means, "c2"),
+        c3_init = get(param_means, "c3", 0.5),
+        c3_fixed = haskey(param_means, "c3"),
+        theta0_init = get(param_means, "theta0", 1.0),
+        theta1_init = get(param_means, "theta1", 1.0),
+        theta2_init = get(param_means, "theta2", 1.0),
+        theta3_init = get(param_means, "theta3", 1.0),
+        theta4_init = get(param_means, "theta4", 1.0),
+        theta_fixed = true
+    )
+    
+    # Step 3: Prepare data file (filter and transform)
+    data = filter_problem_data(problem)
+    if isempty(data)
+        @error "No data points available after filtering"
+        return (Dict(), Vector{Matrix{Float64}}(), Dict{String,NamedTuple}())
     end
     
-    try
-        # Step 1: Extract bootstrap mean parameters (unambiguous: Tc, c1, c2, c3)
-        param_means = result.param_means
-        
-        # Step 2: Build BSAParameters with all fitting params fixed to bootstrap means
-        recon_params = BSACore.BSAParameters(
-            Tc_init = param_means["Tc"],
-            Tc_fixed = true,
-            c1_init = param_means["c1"],
-            c1_fixed = true,
-            c2_init = get(param_means, "c2", 0.1),
-            c2_fixed = haskey(param_means, "c2"),
-            c3_init = get(param_means, "c3", 0.5),
-            c3_fixed = haskey(param_means, "c3"),
-            theta0_init = get(param_means, "theta0", 1.0),
-            theta1_init = get(param_means, "theta1", 1.0),
-            theta2_init = get(param_means, "theta2", 1.0),
-            theta3_init = get(param_means, "theta3", 1.0),
-            theta4_init = get(param_means, "theta4", 1.0),
-            theta_fixed = true
-        )
-        
-        # Step 3: Prepare data file (filter and transform)
-        data = filter_problem_data(problem)
-        if isempty(data)
-            @error "No data points available after filtering"
-            return (Dict(), Vector{Matrix{Float64}}(), Dict{String,NamedTuple}())
-        end
-        
-        temp_fss = joinpath(working_dir, "bootstrap_recon.dat")
-        L_vals = Int.(data.L)
-        x_vals = Float64.(data[:, problem.x_col])
-        y_vals = Float64.(data[:, problem.y_col])
-        y_err = Float64.(data[:, problem.y_err_col])
-        
-        # Write data file (X values written directly without transformation)
-        write_bootstrap_dataset(problem, L_vals, x_vals, y_vals, y_err, temp_fss)
-        
-        # Step 4: Run BSA with bsa_cfg (all parameters fixed, use_mc=false for reconstruction)
-        temp_op = joinpath(working_dir, "bootstrap_recon.op")
-        temp_log = joinpath(working_dir, "bootstrap_recon.log")
-        
-        recon_cfg = BSACore.BSAConfig(
-            binary = bsa_cfg.binary,
-            scaling_form = bsa_cfg.scaling_form,
-            use_mc = false,  # No MC for reconstruction
-            xscale = bsa_cfg.xscale,  # Use xscale from bsa_cfg
-        )
-        
-        success = BSACore.run_bsa_analysis(
-            recon_cfg, recon_params, temp_fss, temp_op, temp_log; silent=false)
-        
-        if !success || !isfile(temp_op)
-            @warn "Failed to reconstruct scaling function"
-            return (Dict(), Vector{Matrix{Float64}}(), Dict{String,NamedTuple}())
-        end
-        
-        # Step 5: Parse output and inject Bootstrap errors into metadata
-        metadata, data_sections = BSACore.parse_bsa_output(temp_op)
-        if base_params !== nothing
-            # Degrees of freedom of the original fit (the reconstruction run
-            # itself has every parameter fixed and reports n_freeparams = 0).
-            metadata["fit_n_freeparams"] = BSACore.count_free_params(
-                bsa_cfg, BSACore.ensure_parameters(base_params))
-        end
-        
-        # Overwrite fitted parameters with Bootstrap mean ± std (key operation!)
-        # This allows reusing plot_bsa_data_collapse with Bootstrap errors
-        # 
-        # CRITICAL: metadata uses "p0", "p1", "p2", ... as keys (from BSA output format)
-        # We need to map param names ("Tc", "c1", "c2", ...) to correct p[i] indices
-        scaling_form = get(metadata, "form", 0)
-        param_to_pidx = BSACore.get_param_to_pidx_mapping(scaling_form)
-        
-        # Inject Bootstrap statistics into metadata using correct p[i] keys
-        for (param_name, mean_val) in result.param_means
-            std_val = get(result.param_stds, param_name, 0.0)
-            if haskey(param_to_pidx, param_name)
-                pidx_key = param_to_pidx[param_name]
-                metadata[pidx_key] = (mean_val, std_val)  # Tuple format, same as parse_bsa_output
-            end
-        end
-        
-        # Step 6: Inject X errors to data_sections if available (BSA doesn't handle X errors, so we add them manually)
-        if problem.x_err_col !== nothing && !isempty(data_sections)
-            # Extract X errors from original problem data for each point in scaled_data
-            scaled_data = data_sections[1]
-            n_points = size(scaled_data, 1)
-            x_errors = zeros(n_points)
-            
-            # Match each scaled data point back to original data by L and transformed X
-            for i in 1:n_points
-                # L column depends on scaling_form:
-                # - form=0: [X, Y, E, L, x, y, dy]
-                # - form=1: [X1, Y, E, X2=1/L^c3, L, x, y, dy]
-                L_val = scaling_form == 1 ? Int(scaled_data[i, 5]) : Int(scaled_data[i, 4])
-                x_original = scaling_form == 1 ? scaled_data[i, 6] : scaled_data[i, 5]
-                
-                # Find matching row in original data
-                matching_rows = data[(data.L .== L_val), :]
-                if !isempty(matching_rows)
-                    # Match in raw input coordinates, then transform σx to emitted X units.
-                    x_col_data = Float64.(matching_rows[:, problem.x_col])
-                    idx = argmin(abs.(x_col_data .- x_original))
-                    x_errors[i] = L_val^param_means["c1"] * matching_rows[idx, problem.x_err_col]
-                end
-            end
-            
-            # Append X errors as the last column of scaled_data
-            data_sections[1] = hcat(scaled_data, x_errors)
-        end
+    L_vals = Int.(data.L)
+    x_vals = Float64.(data[:, problem.x_col])
+    y_vals = Float64.(data[:, problem.y_col])
+    y_err = Float64.(data[:, problem.y_err_col])
 
-        # Step 6b: Inject σ_X-aware χ² into metadata so plot titles and CSV pipelines
-        # read a single, on-disk, "fit-correct" number instead of BSA's y-only raw χ².
-        #   * eta_type == :eta_phi  → m²-R fit: R and Y share C(0); `m2R_covariance`
-        #     supplies the σ_xy = Y · (1-X) · (σ_Y/Y)² term folded into σ²_eff.
-        #   * otherwise             → just σ_X propagation via chi2_interp (xerr column).
-        # The original BSA raw value remains under metadata["chi2"]; chi2_eff is additive.
-        # Gate on xerr column presence so we don't overwrite chi2_eff with a value
-        # numerically equal to raw chi2 when σ_X propagation has nothing to do.
-        # Form-1 additionally requires the named point-prediction section that
-        # new_bfss-rs always emits; old form-1 files without it fall back
-        # to BSA's raw chi2.
-        has_predictions = BSACore.has_point_predictions(metadata)
-        if !isempty(data_sections) &&
-           size(data_sections[1], 2) == (scaling_form == 1 ? 9 : 8) &&
-           (scaling_form == 0 || has_predictions) &&
-           haskey(metadata, "n_points") && haskey(metadata, "n_freeparams")
-            try
-                if eta_type == :eta_phi
-                    sigma_xy = m2R_covariance(data_sections)
-                    metadata["sigma_xy"] = sigma_xy
-                    metadata["chi2_eff"] = BSACore.chi2_interp(
-                        metadata, data_sections; sigma_xy=sigma_xy)
-                else
-                    metadata["chi2_eff"] = BSACore.chi2_interp(metadata, data_sections)
-                end
-            catch err
-                @warn "Step 6b: chi2_eff injection failed; collapse title will fall back to BSA raw chi2" err
-            end
-        end
+    # Step 4: Evaluate the model at the bootstrap means (all parameters fixed, no MC);
+    # `temp_dir` is only used by backend=:cli for its scratch files.
+    recon_cfg = BSACore.BSAConfig(; (f => getfield(bsa_cfg, f) for f in fieldnames(BSACore.BSAConfig))...,
+                                  use_mc = false)
+    recon = BSACore.run_bsa_fit(recon_cfg, recon_params, L_vals, x_vals, y_vals, y_err; workdir=temp_dir)
+    if recon === nothing
+        @warn "Failed to reconstruct scaling function"
+        return (Dict(), Vector{Matrix{Float64}}(), Dict{String,NamedTuple}())
+    end
 
-        # Step 7: Generate formatted physical quantities with proper significant digits
-        phys_fmt = extract_and_format_physical_params(result;
-                                                      critical_param_name=critical_param_name,
-                                                      eta_type=eta_type)
-        
-        return (metadata, data_sections, phys_fmt)
-
-    finally
-        # Cleanup if temp_dir was auto-created
-        if cleanup_needed
-            isdir(working_dir) && rm(working_dir; recursive=true, force=true)
+    # Step 5: Parse output and inject Bootstrap errors into metadata
+    metadata, data_sections = recon
+    if base_params !== nothing
+        # Degrees of freedom of the original fit (the reconstruction run
+        # itself has every parameter fixed and reports n_freeparams = 0).
+        metadata["fit_n_freeparams"] = BSACore.count_free_params(
+            bsa_cfg, BSACore.ensure_parameters(base_params))
+    end
+    
+    # Overwrite fitted parameters with Bootstrap mean ± std (key operation!)
+    # This allows reusing plot_bsa_data_collapse with Bootstrap errors
+    # 
+    # CRITICAL: metadata uses "p0", "p1", "p2", ... as keys (from BSA output format)
+    # We need to map param names ("Tc", "c1", "c2", ...) to correct p[i] indices
+    scaling_form = get(metadata, "form", 0)
+    param_to_pidx = BSACore.get_param_to_pidx_mapping(scaling_form)
+    
+    # Inject Bootstrap statistics into metadata using correct p[i] keys
+    for (param_name, mean_val) in result.param_means
+        std_val = get(result.param_stds, param_name, 0.0)
+        if haskey(param_to_pidx, param_name)
+            pidx_key = param_to_pidx[param_name]
+            metadata[pidx_key] = (mean_val, std_val)  # Tuple format, same as parse_bsa_output
         end
     end
+    
+    # Step 6: Inject X errors to data_sections if available (BSA doesn't handle X errors, so we add them manually)
+    if problem.x_err_col !== nothing && !isempty(data_sections)
+        # Extract X errors from original problem data for each point in scaled_data
+        scaled_data = data_sections[1]
+        n_points = size(scaled_data, 1)
+        x_errors = zeros(n_points)
+        
+        # Match each scaled data point back to original data by L and transformed X
+        for i in 1:n_points
+            # L column depends on scaling_form:
+            # - form=0: [X, Y, E, L, x, y, dy]
+            # - form=1: [X1, Y, E, X2=1/L^c3, L, x, y, dy]
+            L_val = scaling_form == 1 ? Int(scaled_data[i, 5]) : Int(scaled_data[i, 4])
+            x_original = scaling_form == 1 ? scaled_data[i, 6] : scaled_data[i, 5]
+            
+            # Find matching row in original data
+            matching_rows = data[(data.L .== L_val), :]
+            if !isempty(matching_rows)
+                # Match in raw input coordinates, then transform σx to emitted X units.
+                x_col_data = Float64.(matching_rows[:, problem.x_col])
+                idx = argmin(abs.(x_col_data .- x_original))
+                x_errors[i] = L_val^param_means["c1"] * matching_rows[idx, problem.x_err_col]
+            end
+        end
+        
+        # Append X errors as the last column of scaled_data
+        data_sections[1] = hcat(scaled_data, x_errors)
+    end
+
+    # Step 6b: Inject σ_X-aware χ² into metadata so plot titles and CSV pipelines
+    # read a single, on-disk, "fit-correct" number instead of BSA's y-only raw χ².
+    #   * eta_type == :eta_phi  → m²-R fit: R and Y share C(0); `m2R_covariance`
+    #     supplies the σ_xy = Y · (1-X) · (σ_Y/Y)² term folded into σ²_eff.
+    #   * otherwise             → just σ_X propagation via chi2_interp (xerr column).
+    # The original BSA raw value remains under metadata["chi2"]; chi2_eff is additive.
+    # Gate on xerr column presence so we don't overwrite chi2_eff with a value
+    # numerically equal to raw chi2 when σ_X propagation has nothing to do.
+    # Form-1 additionally requires the named point-prediction section that
+    # new_bfss-rs always emits; old form-1 files without it fall back
+    # to BSA's raw chi2.
+    has_predictions = BSACore.has_point_predictions(metadata)
+    if !isempty(data_sections) &&
+       size(data_sections[1], 2) == (scaling_form == 1 ? 9 : 8) &&
+       (scaling_form == 0 || has_predictions) &&
+       haskey(metadata, "n_points") && haskey(metadata, "n_freeparams")
+        try
+            if eta_type == :eta_phi
+                sigma_xy = m2R_covariance(data_sections)
+                metadata["sigma_xy"] = sigma_xy
+                metadata["chi2_eff"] = BSACore.chi2_interp(
+                    metadata, data_sections; sigma_xy=sigma_xy)
+            else
+                metadata["chi2_eff"] = BSACore.chi2_interp(metadata, data_sections)
+            end
+        catch err
+            @warn "Step 6b: chi2_eff injection failed; collapse title will fall back to BSA raw chi2" err
+        end
+    end
+
+    # Step 7: Generate formatted physical quantities with proper significant digits
+    phys_fmt = extract_and_format_physical_params(result;
+                                                  critical_param_name=critical_param_name,
+                                                  eta_type=eta_type)
+    
+    return (metadata, data_sections, phys_fmt)
 end
 
 ## -------------------------------------------------------------------------- ##

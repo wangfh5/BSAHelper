@@ -295,3 +295,5 @@ using Test
         end
     end
 end
+
+include("test_gp_collapse.jl")

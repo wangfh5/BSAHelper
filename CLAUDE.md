@@ -38,9 +38,17 @@ julia --threads 4 ising_square_binder_bootstrap.jl
 
 ## Architecture
 
-### Three-Module Design
+### Module Design
 
-The package is organized into three independent modules with clear separation of concerns:
+0. **`gp_collapse.jl` (GPCollapse)**: pure-Julia GP collapse solver (no files/processes, thread-safe)
+   - `CollapseDataset` / `collapse_start` / `fit_collapse` / `evaluate_collapse` → `CollapseFit`
+   - Kernels `:none` (Form-0), `:dual_gp` (Form-1, = `new_bfss-rs -f 1`), `:corr0`, `:corr1`, `:corr1u`
+   - Normalisation and likelihood match `new_bfss-rs` to machine precision (see parity tests)
+   - Diagnostics: `collapse_chi2`, `point_predictions`, `scaling_curve`
+   - `bsa_backend.jl` (inside BSACore) dispatches `BSAConfig.backend` (`:cli` default, `:julia`),
+     provides `run_bsa_fit`, `fit_bsa_collapse`, and `collapse_bsa_output` (CollapseFit → parse_bsa_output layout)
+
+The remaining modules:
 
 1. **`bsa_core.jl` (BSACore)**: Low-level BSA interface
    - Wraps BSA executable invocation via `run_bsa_analysis()`
