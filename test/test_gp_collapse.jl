@@ -79,6 +79,40 @@ end
               collapse_nll([M], :none, pj[[1, 2, 7, 8, 9, 10]]; need_grad = false)[1]
     end
 
+    @testset "separate crossing collapse stays local (real Hubbard R_chi data)" begin
+        # Regression: the first BFGS steps (no curvature yet) used to jump out of the data
+        # range into the flat Tc → ∞, c1 → 0 valley (loglik 22.9 vs new_bfss-rs 110.9).
+        for file in ("hubbard_rchi_w1_nominal.csv", "hubbard_rchi_w1_replicate51.csv")
+            lines = readlines(joinpath(@__DIR__, "data", file))
+            ref = match(r"loglik=([-\d.]+) Tc=([-\d.]+)", lines[2])
+            ll_rust, tc_rust = parse.(Float64, ref.captures)
+            rows = [parse.(Float64, split(l, ",")) for l in lines[4:end]]
+            ds = CollapseDataset(getindex.(rows, 1), getindex.(rows, 2), getindex.(rows, 3), getindex.(rows, 4))
+            fit = fit_collapse([ds], collapse_start([(c2_init = 0.0, c2_fixed = true)]; Tc_init = 3.69, c1_init = 0.9))
+            @test fit.ok && fit.converged
+            @test fit.loglik >= ll_rust - 1e-3
+            @test abs(fit.params[1] - tc_rust) < 1e-3
+        end
+    end
+
+    @testset "both step policies run; the more likely end point is returned" begin
+        # On the real R_chi case the long-step policy alone escapes the data range, the local one
+        # does not; fit_collapse must return the local end point and count both runs.
+        lines = readlines(joinpath(@__DIR__, "data", "hubbard_rchi_w1_nominal.csv"))
+        rows = [parse.(Float64, split(l, ",")) for l in lines[4:end]]
+        ds = [CollapseDataset(getindex.(rows, 1), getindex.(rows, 2), getindex.(rows, 3), getindex.(rows, 4))]
+        st = collapse_start([(c2_init = 0.0, c2_fixed = true)]; Tc_init = 3.69, c1_init = 0.9)
+        caches = [GPCollapse.NormalizedDataset(d) for d in ds]
+        p0, mask = GPCollapse.to_internal(:none, st.values, st.mask)
+        run(policy) = GPCollapse.bfgs_run(caches, :none, p0, findall(mask), (;), policy, 180, 1e-4)
+        loc, long = run(GPCollapse.LOCAL_POLICY), run(GPCollapse.LONG_POLICY)
+        @test abs(loc.v[1] - 3.68) < 0.01
+        @test abs(long.v[1] - 3.68) > 1.0           # documented failure mode of the long policy
+        fit = fit_collapse(ds, st)
+        @test fit.loglik == -loc.f && fit.params[1] == loc.v[1]
+        @test fit.iterations == loc.iterations + long.iterations
+    end
+
     @testset "joint Form-0 fit recovers the synthetic exponents" begin
         fit = fit_collapse([R, M], joint0)
         @test fit.ok && fit.converged

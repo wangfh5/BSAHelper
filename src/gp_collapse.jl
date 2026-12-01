@@ -497,6 +497,11 @@ bound_for(bounds::NamedTuple, idx::Int) =
 
 sigmoid(z) = inv(1.0 + exp(-clamp(z, -35.0, 35.0)))
 
+# BFGS step policies tried by `fit_collapse` from the same start (see its docstring).
+# `radius`: step bound in optimiser coordinates, ramping from `radius_init` to `radius_max`.
+const LOCAL_POLICY = (natural_units = true, radius_init = 0.1, radius_max = 2.0, scale_h0 = true)
+const LONG_POLICY = (natural_units = false, radius_init = 2.0, radius_max = 2.0, scale_h0 = false)
+
 """
     CollapseFit
 
@@ -544,8 +549,23 @@ end
 """
     fit_collapse(datasets, start::CollapseStart; bounds=(;), max_iter=180, g_tol=1e-4) -> CollapseFit
 
-Maximise the joint marginal likelihood over the free parameters of `start` with
-BFGS (Armijo backtracking, step cap, steepest-descent fallback) on exact gradients.
+Maximise the joint marginal likelihood over the free parameters of `start` with BFGS on
+exact gradients (bounded step, Armijo backtracking, steepest-descent fallback).
+
+The GP marginal likelihood is multimodal in its kernel hyper-parameters, and no single step
+policy reaches the best mode reliably, so BFGS is run twice from `start` and the end point with
+the higher likelihood is returned (the reported `iterations` count both runs):
+
+- *local*: an unbounded `Tc` is measured in units of the data normalisation `rx` (the scaling
+  variable is `(x - Tc)/rx`; every other parameter is already O(1)); the step bound starts at
+  `$(LOCAL_POLICY.radius_init)` and doubles after every full step that reaches it, up to
+  `$(LOCAL_POLICY.radius_max)` (cf. the step-doubling line search of `new_bfss-rs`); the inverse
+  Hessian is initialised as `(sᵀy / yᵀy) I` after the first step (Nocedal & Wright, eq. 6.20).
+  It stays near `start` before any curvature is known, which an unbounded crossing fit needs:
+  otherwise its first unit-curvature steps can leave the data range for the flat
+  `Tc → ∞, c1 → 0` valley.
+- *long*: raw coordinates, constant step bound `$(LONG_POLICY.radius_max)`, `H0 = I`. Its long early
+  steps across the hyper-parameters find the better mode more often in high-dimensional joint fits.
 
 `bounds` optionally constrains the shared parameters through a smooth logistic
 map, e.g. `(Tc = (2.5, 4.5), c1 = (0.1, 4.0), c3 = (0.05, 12.0))`; unbounded by
@@ -561,13 +581,37 @@ function fit_collapse(datasets::AbstractVector, start::CollapseStart;
     caches = [NormalizedDataset(d) for d in ds]
     p_init, mask = to_internal(correction, start.values, start.mask)
     free_idx = findall(mask)
-    failed() = CollapseFit(ds, correction, copy(start.values), copy(start.mask), NaN, false, false, 0)
+    isempty(free_idx) && return evaluate_collapse(ds, start)
+
+    runs = [bfgs_run(caches, correction, p_init, free_idx, bounds, policy, max_iter, g_tol)
+            for policy in (LOCAL_POLICY, LONG_POLICY)]
+    best = argmax(r -> isfinite(r.f) ? -r.f : -Inf, runs)
+    iterations = sum(r.iterations for r in runs)
+    isfinite(best.f) || return CollapseFit(ds, correction, copy(start.values), copy(start.mask), NaN, false, false, iterations)
+
+    v_final = best.v
+    for d in eachindex(caches)
+        off = 3 + 6 * (d - 1)
+        for j in 2:6   # kernel amplitudes / lengths enter squared: report |θ|
+            v_final[off + j] = abs(v_final[off + j])
+        end
+    end
+    p_final = from_internal(correction, v_final)
+    ok = all(isfinite, p_final)
+    return CollapseFit(ds, correction, p_final, copy(start.mask), -best.f, ok, best.converged, iterations)
+end
+
+# One BFGS run under a step `policy`; returns the internal parameter vector, NLL, convergence flag
+# and iteration count (`f = Inf` when the start itself is not evaluable).
+function bfgs_run(caches, correction, p_init, free_idx, bounds, policy, max_iter, g_tol)
+    # Natural units: an unbounded Tc enters only through (x - Tc)/rx
+    unit = [policy.natural_units && idx == 1 ? minimum(c.rx for c in caches) : 1.0 for idx in free_idx]
 
     function unpack_u(u::Vector{Float64})
         p = copy(p_init)
         for (j, idx) in enumerate(free_idx)
             b = bound_for(bounds, idx)
-            p[idx] = b === nothing ? u[j] : b[1] + (b[2] - b[1]) * sigmoid(u[j])
+            p[idx] = b === nothing ? unit[j] * u[j] : b[1] + (b[2] - b[1]) * sigmoid(u[j])
         end
         return p
     end
@@ -576,7 +620,7 @@ function fit_collapse(datasets::AbstractVector, start::CollapseStart;
         for (j, idx) in enumerate(free_idx)
             b = bound_for(bounds, idx)
             if b === nothing
-                u[j] = p[idx]
+                u[j] = p[idx] / unit[j]
             else
                 s = clamp((p[idx] - b[1]) / (b[2] - b[1]), 1e-6, 1.0 - 1e-6)
                 u[j] = log(s / (1.0 - s))
@@ -593,7 +637,7 @@ function fit_collapse(datasets::AbstractVector, start::CollapseStart;
         for (j, idx) in enumerate(free_idx)
             b = bound_for(bounds, idx)
             if b === nothing
-                g_u[j] = g_p[idx]
+                g_u[j] = g_p[idx] * unit[j]
             else
                 s = sigmoid(u[j])
                 g_u[j] = g_p[idx] * (b[2] - b[1]) * s * (1.0 - s)
@@ -602,16 +646,16 @@ function fit_collapse(datasets::AbstractVector, start::CollapseStart;
         return (nll, g_u)
     end
 
-    isempty(free_idx) && return evaluate_collapse(ds, start)
-
     u = pack_p(p_init)
     m_dim = length(u)
     H = Matrix{Float64}(I, m_dim, m_dim)
     f, g = eval_u(u, true)
-    isfinite(f) || return failed()
+    isfinite(f) || return (v = copy(p_init), f = Inf, converged = false, iterations = 0)
 
     converged = false
     iterations = 0
+    radius = policy.radius_init
+    first_update = policy.scale_h0
     for iter in 1:max_iter
         iterations = iter
         if maximum(abs, g) < g_tol
@@ -626,8 +670,9 @@ function fit_collapse(datasets::AbstractVector, start::CollapseStart;
             slope = dot(g, dir)
         end
 
-        # Armijo backtracking with a step cap so trial parameters do not jump wildly
-        alpha = min(1.0, 2.0 / max(norm(dir), 1.0))
+        # Armijo backtracking within the step bound
+        alpha = min(1.0, radius / norm(dir))
+        alpha0 = alpha
         accepted = false
         u_new, f_new, g_new = u, f, g
         for _ in 1:35
@@ -646,7 +691,7 @@ function fit_collapse(datasets::AbstractVector, start::CollapseStart;
         if !accepted
             # Steepest-descent rescue before giving up
             dir = -g
-            alpha = min(1.0, 1.0 / max(norm(dir), 1.0))
+            alpha = min(1.0, min(radius, 1.0) / norm(dir))
             for _ in 1:30
                 u_try = u .+ alpha .* dir
                 f_try, _ = eval_u(u_try, false)
@@ -669,29 +714,25 @@ function fit_collapse(datasets::AbstractVector, start::CollapseStart;
         sy = dot(s, y_diff)
         rel_df = abs(f - f_new) / max(1.0, abs(f))
         u, f, g = u_new, f_new, g_new
+        # Start-up ramp of the step bound: double after every full step that reached it
+        alpha == alpha0 && norm(s) >= 0.99 * radius && (radius = min(2.0 * radius, policy.radius_max))
 
         if maximum(abs, s) < 1e-10 || rel_df < 1e-12
             converged = true
             break
         end
         if sy > 1e-12 * norm(s) * norm(y_diff)
+            if first_update   # Nocedal & Wright (6.20): scale H0 before the first update
+                H .= (sy / dot(y_diff, y_diff)) .* Matrix{Float64}(I, m_dim, m_dim)
+                first_update = false
+            end
             rho = 1.0 / sy
             Hy = H * y_diff
             yHy = dot(y_diff, Hy)
             H .+= (rho * (1.0 + rho * yHy)) .* (s * transpose(s)) .- rho .* (Hy * transpose(s) .+ s * transpose(Hy))
         end
     end
-
-    v_final = unpack_u(u)
-    for d in eachindex(caches)
-        off = 3 + 6 * (d - 1)
-        for j in 2:6   # kernel amplitudes / lengths enter squared: report |θ|
-            v_final[off + j] = abs(v_final[off + j])
-        end
-    end
-    p_final = from_internal(correction, v_final)
-    ok = isfinite(f) && all(isfinite, p_final)
-    return CollapseFit(ds, correction, p_final, copy(start.mask), -f, ok, converged, iterations)
+    return (v = unpack_u(u), f = f, converged = converged, iterations = iterations)
 end
 
 ## -------------------------------------------------------------------------- ##
