@@ -36,6 +36,19 @@ jobs:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
       - uses: julia-actions/cache@v2
+      # julia-actions/cache restores PyCall's build, which points into ~/.julia/conda, but not
+      # the Conda environment itself: cache it alongside, and if it is missing let the test
+      # environment reinstall and rebuild the Python-side packages instead of failing to load.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.julia/conda
+          key: conda-${{ runner.os }}-${{ matrix.version }}-${{ matrix.arch }}-${{ github.run_id }}
+          restore-keys: conda-${{ runner.os }}-${{ matrix.version }}-${{ matrix.arch }}-
+      - name: Drop stale PyCall/Conda builds without their Conda environment
+        run: |
+          if [ ! -d ~/.julia/conda ]; then
+            rm -rf ~/.julia/packages/{Conda,PyCall,PyPlot} ~/.julia/compiled/*/{Conda,PyCall,PyPlot}
+          fi
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
   docs:
