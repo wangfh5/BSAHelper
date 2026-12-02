@@ -3,7 +3,12 @@ module BSACore
 using Interpolations
 using Printf
 
+using ..GPCollapse
+using ..GPCollapse: CollapseDataset, CollapseStart, CollapseFit
+
 export BSAConfig, BSAParameters, run_bsa_analysis, resolve_bsa_binary
+export run_bsa_fit, fit_bsa_collapse, bsa_collapse_start, collapse_bsa_output
+export write_bsa_input, read_bsa_input, write_bsa_output
 export ensure_parameters, update_parameters, get_param_to_pidx_mapping
 export parse_bsa_output, get_point_predictions, has_point_predictions, extract_parameter_dict, extract_physical_params, print_summary
 export chi2_interp, chi2red_interp
@@ -15,19 +20,57 @@ export chi2_interp, chi2red_interp
 """
     struct BSAConfig
 
-Configuration for the external BSA executable (executable location and options).
+Configuration of a BSA collapse fit.
 
-`binary` can be:
-- An absolute or relative path to the executable, or
-- A command name available in PATH.
+# Backends
+- `backend = :cli` (default, backward compatible): run the external executable
+  `binary` (a path or a command in PATH; `ENV["BSA_BIN"]` is the default).
+  `use_mc = true` adds `-c` (HMC parameter errors); `cli_args` are appended verbatim
+  (e.g. `["-e", "1e-6"]` for the MAP epsilon).
+- `backend = :julia`: the built-in, in-memory `GPCollapse` solver (MAP via BFGS on exact
+  gradients; no files, no processes, thread-safe). It has no Monte-Carlo sampler, so it
+  requires `use_mc = false` — use `:cli` when HMC errors are needed.
+  `correction` picks the Form-1 kernel (`:dual_gp` = `new_bfss-rs -f 1`; `:corr0`,
+  `:corr1`, `:corr1u` = simplified power-law corrections); `bounds` optionally limits the
+  shared parameters, e.g. `(Tc = (2.5, 4.5), c1 = (0.1, 4.0))` (unbounded by default);
+  `max_iter`/`g_tol` control the optimiser.
 
-If `ENV["BSA_BIN"]` is set, it will be used as the default binary.
+`xscale` sets the range of the emitted scaling-function grid (1.0 = largest-L range).
 """
 Base.@kwdef struct BSAConfig
     binary::String = get(ENV, "BSA_BIN", "bsa")
     scaling_form::Int = 0
     use_mc::Bool = true
     xscale::Float64 = 1.0  # Range of scaling function output (1.0 = largest L range only)
+    backend::Symbol = :cli
+    correction::Symbol = :dual_gp
+    bounds::NamedTuple = (;)
+    max_iter::Int = 180
+    g_tol::Float64 = 1e-4
+    cli_args::Vector{String} = String[]
+end
+
+"""
+    gp_correction(cfg) -> Symbol
+
+`GPCollapse` kernel implied by `cfg` (`:none` for `scaling_form = 0`), after validating
+the backend/option combination.
+"""
+function gp_correction(cfg::BSAConfig)
+    cfg.backend in (:cli, :julia) || throw(ArgumentError("BSAConfig.backend must be :cli or :julia, got :$(cfg.backend)"))
+    cfg.scaling_form in (0, 1) || throw(ArgumentError("Invalid scaling_form: $(cfg.scaling_form)"))
+    cfg.scaling_form == 0 && return :none
+    cfg.correction in (:dual_gp, :corr0, :corr1, :corr1u) ||
+        throw(ArgumentError("BSAConfig.correction must be :dual_gp, :corr0, :corr1 or :corr1u for scaling_form=1"))
+    cfg.backend === :cli && cfg.correction !== :dual_gp &&
+        throw(ArgumentError("correction=:$(cfg.correction) is only available with backend=:julia (new_bfss-rs implements :dual_gp)"))
+    return cfg.correction
+end
+
+function check_julia_backend(cfg::BSAConfig)
+    cfg.use_mc && throw(ArgumentError(
+        "backend=:julia computes MAP estimates only; set use_mc=false or use backend=:cli for HMC errors"))
+    return gp_correction(cfg)
 end
 
 """
@@ -78,7 +121,8 @@ end
 parameter_mask(cfg::BSAConfig, params::BSAParameters) =
     build_parameter_segment(cfg, params)[1:2:end] .== "1"
 
-count_free_params(cfg::BSAConfig, params::BSAParameters) = count(parameter_mask(cfg, params))
+count_free_params(cfg::BSAConfig, params::BSAParameters) =
+    cfg.backend === :julia ? GPCollapse.n_free(bsa_collapse_start(cfg, params)) : count(parameter_mask(cfg, params))
 
 """
     ensure_parameters(params)
@@ -215,6 +259,7 @@ function build_bsa_command(cfg::BSAConfig, params::BSAParameters, input_file::St
         error("Invalid scaling_form: $(cfg.scaling_form)")
     end
     push!(cmd, "-w", string(cfg.xscale))
+    append!(cmd, cfg.cli_args)
     push!(cmd, input_file)
     append!(cmd, build_parameter_segment(cfg, params))
     return cmd
@@ -237,6 +282,7 @@ function run_bsa_analysis(cfg::BSAConfig, params::BSAParameters,
         @error "Input file not found: $input_file"
         return false
     end
+    cfg.backend === :julia && return run_julia_analysis(cfg, params, input_file, output_op, output_log; silent=silent)
     cmd_parts = build_bsa_command(cfg, params, input_file)
     if !silent
         println("Running BSA analysis...")
@@ -269,7 +315,7 @@ Convenience overload accepting keyword arguments for configuration and parameter
 """
 function run_bsa_analysis(input_file::String, output_op::String, output_log::String;
                           kwargs...)
-    cfg_keys = Set([:binary, :scaling_form, :use_mc, :xscale])
+    cfg_keys = Set(fieldnames(BSAConfig))
     param_keys = Set([:Tc_init, :Tc_fixed, :c1_init, :c1_fixed, :c2_init, :c2_fixed,
                       :c3_init, :c3_fixed, :theta0_init, :theta1_init, :theta2_init,
                       :theta3_init, :theta4_init, :theta_fixed])
@@ -349,6 +395,8 @@ function parse_bsa_output(filename::String)
             metadata["form"] = parse(Int, split(split(line, ':')[2])[1])
         elseif startswith(line, "# chi^2 =")
             metadata["chi2"] = parse(Float64, split(line, '=')[2])
+        elseif startswith(line, "# Log-likelihood =")
+            metadata["loglik"] = parse(Float64, split(line, '=')[2])
         elseif startswith(line, "# p[")
             idx = parse(Int, match(r"\[(\d+)\]", line).captures[1])
             parts = split(split(line, '=')[2])
@@ -911,5 +959,7 @@ function print_summary(metadata::Dict;
     
     println("="^60 * "\n")
 end
+
+include("bsa_backend.jl")
 
 end

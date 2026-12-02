@@ -25,7 +25,9 @@ Y(X, L) = L^{c_2} × F[(X - X_c) L^{c_1}, L^{-c_3}]
 实现分为三个互补的模块：
 
 ```
-bsa_core.jl        ← 核心：封装外部 BSA 可执行文件
+gp_collapse.jl     ← 求解：纯 Julia GP 坍缩（backend = :julia，多观测量联合、标度修正）
+    ↓
+bsa_core.jl        ← 核心：BSAConfig 后端分发（外部 BSA 可执行文件 / gp_collapse）
     ↓
 bsa_bootstrap.jl   ← 增强：Bootstrap 重采样提供稳健误差估计
     ↓

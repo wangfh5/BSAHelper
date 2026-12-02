@@ -7,13 +7,13 @@
 ## 索引
 
 ```@index
-Modules = [BSAHelper, BSAHelper.BSACore, BSAHelper.BSABootstrap]
+Modules = [BSAHelper, BSAHelper.GPCollapse, BSAHelper.BSACore, BSAHelper.BSABootstrap]
 Order = [:module, :type, :function]
 ```
 
 ## 完整 API 文档
 
 ```@autodocs
-Modules = [BSAHelper, BSAHelper.BSACore, BSAHelper.BSABootstrap]
+Modules = [BSAHelper, BSAHelper.GPCollapse, BSAHelper.BSACore, BSAHelper.BSABootstrap]
 Order = [:module, :constant, :type, :function]
 ```

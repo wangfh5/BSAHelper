@@ -4,9 +4,11 @@ authors = ["Fohong Wang <wangfohong@126.com> and contributors"]
 version = "1.1.0-DEV"
 
 [deps]
+DQMCJobManage = "2f30fa66-c0b8-4678-90a3-8f00cf1e6769"
 DataFrames = "a93c6f00-e57d-5684-b7b6-d8193f3e46c0"
 DataProcessforDQMC = "46f08351-ef40-491d-b5bb-ec4458782aec"
 Interpolations = "a98d9a8b-a2ab-59e6-89dd-64a1c18fca59"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 ProgressMeter = "92933f4c-e287-5a05-a399-4b506db050ca"
@@ -21,9 +23,11 @@ PyPlot = "d330b81b-6aea-500a-939a-2ce795aea3ee"
 BSAHelperPyPlotExt = ["LaTeXStrings", "PyPlot"]
 
 [compat]
+DQMCJobManage = "0.1"
 DataFrames = "1.8.1"
 DataProcessforDQMC = "1.0.0"
 Interpolations = "0.15, 0.16"
+LinearAlgebra = "1"
 LaTeXStrings = "1"
 Logging = "1.11.0"
 Printf = "1.11.0"
@@ -42,4 +46,5 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 test = ["Test", "PyPlot", "LaTeXStrings"]
 
 [sources]
+DQMCJobManage = {url = "https://github.com/wangfh5/DQMCJobManage.jl"}
 DataProcessforDQMC = {url = "https://github.com/wangfh5/DataProcessforDQMC.jl.git", rev = "main"}
