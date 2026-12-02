@@ -939,13 +939,15 @@ function print_summary(metadata::Dict;
     end
     
     # Layer 1: Goodness of fit (from metadata)
+    # The model's own χ² uses the y errors only (no σ_X, σ_XY); for the paper's χ²_red of a
+    # window-joint bootstrap use `reconstruct_collapse`.
     if haskey(metadata, "chi2") && haskey(metadata, "n_points")
         chi2 = metadata["chi2"]
         n_points = metadata["n_points"]
-        chi2_red = chi2 / (n_points - 6)
-        println("\n[Goodness of Fit]")
-        @printf("  χ² = %.2f\n", chi2)
-        @printf("  χ²_reduced = %.3f\n", chi2_red)
+        chi2_red = chi2 / max(1, n_points - get(metadata, "n_freeparams", 0))
+        println("\n[Goodness of Fit] (y errors only)")
+        @printf("  χ² (y-only) = %.2f\n", chi2)
+        @printf("  χ²_red (y-only) = %.3f\n", chi2_red)
         if chi2_red < 0.5
             println("  → Excellent fit (possibly overfit)")
         elseif chi2_red < 1.5

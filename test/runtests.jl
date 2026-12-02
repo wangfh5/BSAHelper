@@ -298,5 +298,6 @@ end
 
 include("test_gp_collapse.jl")
 include("test_window_joint.jl")
+include("test_window_joint_analysis.jl")
 include("test_bootstrap_stats.jl")
 include("test_stat_utils.jl")
