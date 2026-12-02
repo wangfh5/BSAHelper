@@ -135,7 +135,7 @@ end
 
 **工作原理**：
 - `prepare_bootstrap_plot_data` 会将 Bootstrap 均值和标准差写入 `metadata`，并基于 `BootstrapResult` 生成 `phys_fmt`
-- `phys_fmt` 使用 `DataProcessforDQMC.statistics` 中的 `round_error` / `format_value_error`，根据 error-of-std 自洽确定有效数字，生成 `value_str` / `error_str`；当 bootstrap 成功样本太少导致 error-of-std 与误差本身同量级时，误差只按量级引用（如 `0.0069` 上进到 `0.01`），数值精度随之对齐并发出警告提醒增加成功样本数
+- `phys_fmt` 使用 `StatUtils` 中的 `round_error` / `format_value_error`（从 DataProcessforDQMC a5dc1c1 原样复制），根据 error-of-std 自洽确定有效数字，生成 `value_str` / `error_str`；当 bootstrap 成功样本太少导致 error-of-std 与误差本身同量级时，误差只按量级引用（如 `0.0069` 上进到 `0.01`），数值精度随之对齐并发出警告提醒增加成功样本数
 - 如果 `problem.x_err_col !== nothing`，从原始数据提取 X 误差并追加到 `data_sections[1]`，绘图函数自动检测 `xerr` 列并绘制双向误差棒
 - 绘图函数从 `data_sections` 读取数据散点（含 Bootstrap 误差）和平均拟合参数的标度函数，从 `metadata` 提取 χ² 信息，通过 `phys_fmt` 构建标题和 Y 轴缩放文字
 

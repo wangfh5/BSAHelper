@@ -7,13 +7,13 @@
 ## 索引
 
 ```@index
-Modules = [BSAHelper, BSAHelper.GPCollapse, BSAHelper.BSACore, BSAHelper.BSABootstrap, BSAHelper.WindowJoint]
+Modules = [BSAHelper, BSAHelper.GPCollapse, BSAHelper.BSACore, BSAHelper.BSABootstrap, BSAHelper.WindowJoint, BSAHelper.BootstrapStats, BSAHelper.StatUtils]
 Order = [:module, :type, :function]
 ```
 
 ## 完整 API 文档
 
 ```@autodocs
-Modules = [BSAHelper, BSAHelper.GPCollapse, BSAHelper.BSACore, BSAHelper.BSABootstrap, BSAHelper.WindowJoint]
+Modules = [BSAHelper, BSAHelper.GPCollapse, BSAHelper.BSACore, BSAHelper.BSABootstrap, BSAHelper.WindowJoint, BSAHelper.BootstrapStats, BSAHelper.StatUtils]
 Order = [:module, :constant, :type, :function]
 ```
