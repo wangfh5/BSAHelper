@@ -457,7 +457,7 @@ function bootstrap_bsa_analysis(problem::BSAProblem,
     return summarize_bootstrap(samples, successes_atomic[], cfg.n_samples)
 end
 
-# Robust statistics + console summary shared by the single and joint bootstrap.
+# Robust statistics + console summary shared by the single-observable and joint-collapse bootstrap.
 function summarize_bootstrap(samples::Vector{Dict{String,Float64}}, successes::Int, n_samples::Int)
     if isempty(samples)
         @error "No successful bootstrap samples"
@@ -481,10 +481,11 @@ end
 """
     bootstrap_bsa_analysis(problems::AbstractVector{BSAProblem}, cfg, bsa_cfg, start_centers)
 
-Joint multi-observable bootstrap: every trial resamples each problem independently
-(`y ± y_err`, `x ± x_err`) and fits all of them together with shared `Tc, c1[, c3]`
-(taken from `start_centers[1]`) and per-observable `c2, θ` (from `start_centers[d]`),
-via `fit_bsa_collapse` (either backend).
+Joint-collapse bootstrap: every trial resamples each problem independently
+(`y ± y_err`, `x ± x_err`) and fits all observables as one joint collapse (shared `Tc, c1[, c3]`
+taken from `start_centers[1]`; per-observable `c2, θ` from `start_centers[d]`) via
+`fit_bsa_collapse` (either backend). This is unrelated to the window-joint bootstrap of
+the V3 scripts, which shares resamples across fit windows.
 
 Sample keys follow `collapse_param_names`: `Tc`, `c1`, (`c3`), then `c2_0`, `theta0_0`, …
 for observable 0, `c2_1`, … for observable 1 (0-based, as in `new_bfss-rs`).
@@ -514,14 +515,14 @@ function bootstrap_bsa_analysis(problems::AbstractVector{BSAProblem},
             for (p, d) in zip(problems, datas)]
 
     println("="^60)
-    println("Joint bootstrap BSA analysis: ", join((p.name for p in problems), " + "))
+    println("Joint-collapse bootstrap BSA analysis: ", join((p.name for p in problems), " + "))
     println("Number of bootstrap samples: $(cfg.n_samples) on $(nthreads()) thread(s)")
     println("="^60)
 
     samples = Dict{String,Float64}[]
     samples_lock = ReentrantLock()
     successes = Atomic{Int}(0)
-    progress = Progress(cfg.n_samples, desc="Joint bootstrap: ", barglyphs=BarGlyphs("[=> ]"), barlen=50)
+    progress = Progress(cfg.n_samples, desc="Joint-collapse bootstrap: ", barglyphs=BarGlyphs("[=> ]"), barlen=50)
     @threads for n in 1:cfg.n_samples
         sets = map(cols) do c
             y = c.y .+ c.dy .* randn(length(c.y))
@@ -889,7 +890,7 @@ end
 """
     chi2red_m2R(metadata::Dict{String,Any}, data_sections::Vector{<:AbstractMatrix})
 
-计算 m²-R 联合拟合的约化卡方值，自动考虑 R 和 m² 之间的协方差。
+计算 m²(R) 拟合（解耦坍塌的第二步）的约化卡方值，自动考虑 R 和 m² 之间的协方差。
 
 # 适用场景
 

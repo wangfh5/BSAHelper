@@ -8,7 +8,7 @@ multimodal in the kernel hyper-parameters, and no single step policy reaches the
   range for the flat `Tc → ∞, c1 → 0` valley. Example: Hubbard β=L $R_\chi(U)$, window 1:
   loglik 22.9 vs `new_bfss-rs` 110.9.
 - A purely *local* policy (an unbounded `Tc` in units of the data normalisation `rx`, a step bound
-  ramping 0.1 → 2, `H0 = (sᵀy/yᵀy) I`) fixes those fits. In **high-dimensional joint fits**,
+  ramping 0.1 → 2, `H0 = (sᵀy/yᵀy) I`) fixes those fits. In **high-dimensional joint collapses**,
   however, it settles in a poorer hyper-parameter mode (`joint_RD_all4`: 70 % vs 97 % of fits
   within 1e-3 of the best known optimum).
 
@@ -19,7 +19,7 @@ time of a single run.
 ## Paired comparison with `new_bfss-rs`
 
 `paired_vs_rust.jl` (see its header) regenerates the exact bootstrap resamples and starts of
-archived joint-window runs (`scripts/joint-v3/1-run-bootstrap.jl`, 1000 replicates, master seed
+archived window-joint bootstrap runs (`scripts/joint-v3/1-run-bootstrap.jl`, 1000 replicates, master seed
 12345, `backend = :julia`, unbounded, `max_iter = 180`). For each fit, window and replicate it
 compares:
 

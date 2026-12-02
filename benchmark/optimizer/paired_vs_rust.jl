@@ -1,5 +1,5 @@
 #=
-Paired optimiser benchmark on real joint-window bootstrap archives (DataAnalysisScriptsforDQMC).
+Paired optimiser benchmark on real window-joint bootstrap archives (DataAnalysisScriptsforDQMC).
 
 For every fit, window and bootstrap replicate it regenerates the exact resample and start used by
 `examples/honeycomb-Gutzwiller/scripts/joint-v3/1-run-bootstrap.jl` and compares

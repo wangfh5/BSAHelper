@@ -1,7 +1,7 @@
 # 模块零：gp_collapse.jl（纯 Julia GP 坍缩）
 
 `BSAHelper.GPCollapse` 是 BSA 高斯过程数据坍缩的纯 Julia 实现：纯内存（不写临时文件、不启外部进程）、线程安全、确定性可复现，只依赖标准库 `LinearAlgebra`/`Printf`。
-它既可单独使用（多观测量联合坍缩、各类标度修正），也是 `BSAConfig(backend = :julia)` 的求解后端。
+它既可单独使用（多观测量联合坍塌（joint collapse）、各类标度修正），也是 `BSAConfig(backend = :julia)` 的求解后端。
 
 ## 模型与参数布局
 
@@ -50,7 +50,7 @@ cfg = BSAConfig(backend = :julia, scaling_form = 0, use_mc = false,
 run_bsa_fit(cfg, params, L, x, y, dy)            # → (metadata, data_sections)，与 parse_bsa_output 同构
 fit_bsa_collapse(cfg, datasets, start)           # 多观测量；backend = :cli 时调用 new_bfss-rs -n K
 bootstrap_bsa_analysis(problem, bcfg, cfg, centers)                  # 单观测量（无临时文件）
-bootstrap_bsa_analysis([pR, pM], bcfg, cfg, [centerR, centerM])     # 多观测量联合 bootstrap
+bootstrap_bsa_analysis([pR, pM], bcfg, cfg, [centerR, centerM])     # joint-collapse bootstrap（多观测量联合坍塌）
 prepare_bootstrap_plot_data(problem, result, cfg; base_params)      # 直接用于 plot_bsa_data_collapse
 ```
 

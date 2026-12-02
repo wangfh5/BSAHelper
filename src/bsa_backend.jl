@@ -75,7 +75,7 @@ end
 """
     fit_bsa_collapse(cfg, datasets, start::CollapseStart) -> CollapseFit
 
-Fit one or several datasets jointly (shared `Tc, c1[, c3]`) with the backend selected
+Fit one dataset, or several as a joint collapse (shared `Tc, c1[, c3]`), with the backend selected
 by `cfg.backend`:
 - `:julia` → `GPCollapse.fit_collapse(datasets, start; cfg.bounds, cfg.max_iter, cfg.g_tol)`
 - `:cli`   → `new_bfss-rs [-c] -f form -n K` on a temporary input file; the returned

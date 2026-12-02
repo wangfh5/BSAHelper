@@ -3,7 +3,7 @@
 [![文档](https://img.shields.io/badge/docs-latest-blue.svg)](https://wangfh5.github.io/BSAHelper/)
 
 A small Julia helper package for Bayesian Scaling Analysis (BSA) finite-size-scaling collapses.
-It ships a pure-Julia, in-memory, thread-safe Gaussian-process collapse solver (`GPCollapse`, `BSAConfig(backend=:julia)`) — single- and multi-observable joint fits, Form-0, Form-1 dual GP, and simplified `corr0`/`corr1`/`corr1u` corrections — and keeps the interface to the external BSA executable (`backend=:cli`, the default).
+It ships a pure-Julia, in-memory, thread-safe Gaussian-process collapse solver (`GPCollapse`, `BSAConfig(backend=:julia)`) — single-observable fits and multi-observable joint collapses (shared `Tc, c1[, c3]`), Form-0, Form-1 dual GP, and simplified `corr0`/`corr1`/`corr1u` corrections — and keeps the interface to the external BSA executable (`backend=:cli`, the default).
 
 ## Requirements
 

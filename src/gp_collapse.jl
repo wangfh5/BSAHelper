@@ -549,7 +549,7 @@ end
 """
     fit_collapse(datasets, start::CollapseStart; bounds=(;), max_iter=180, g_tol=1e-4) -> CollapseFit
 
-Maximise the joint marginal likelihood over the free parameters of `start` with BFGS on
+Maximise the marginal likelihood (summed over datasets) over the free parameters of `start` with BFGS on
 exact gradients (bounded step, Armijo backtracking, steepest-descent fallback).
 
 The GP marginal likelihood is multimodal in its kernel hyper-parameters, and no single step
@@ -565,7 +565,7 @@ the higher likelihood is returned (the reported `iterations` count both runs):
   otherwise its first unit-curvature steps can leave the data range for the flat
   `Tc → ∞, c1 → 0` valley.
 - *long*: raw coordinates, constant step bound `$(LONG_POLICY.radius_max)`, `H0 = I`. Its long early
-  steps across the hyper-parameters find the better mode more often in high-dimensional joint fits.
+  steps across the hyper-parameters find the better mode more often in high-dimensional joint collapses.
 
 `bounds` optionally constrains the shared parameters through a smooth logistic
 map, e.g. `(Tc = (2.5, 4.5), c1 = (0.1, 4.0), c3 = (0.05, 12.0))`; unbounded by
