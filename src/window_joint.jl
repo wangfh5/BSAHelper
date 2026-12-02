@@ -15,7 +15,7 @@ The parts are independent and individually testable:
 - [`window_joint_bootstrap`](@ref): the replicate loop (threads, resume, checkpoints);
 - [`window_estimates`](@ref), [`window_covariance`](@ref), [`window_gls`](@ref): per-window
   statistics and GLS extrapolation over windows with their replicate covariance;
-- [`reconstruct_collapse`](@ref), [`save_reconstruction`](@ref): the collapse at the replicate
+- [`reconstruct_collapse`](@ref), [`save_reconstruction`](@ref), [`load_reconstruction`](@ref): the collapse at the replicate
   means of one window with the paper's χ²_red, ready for plotting.
 
 How a resample is drawn is model-specific and supplied by the caller as `resample(rng)`.
@@ -41,7 +41,7 @@ export CollapseFitSpec, jitter_start, fit_windows, run_param_names
 export WindowJointRun, n_replicates, window_samples, save_run, load_run, merge_runs
 export window_joint_bootstrap
 export window_estimates, window_covariance, window_gls
-export reconstruct_collapse, save_reconstruction
+export reconstruct_collapse, save_reconstruction, load_reconstruction
 
 ## -------------------------------------------------------------------------- ##
 ##                                   Windows                                  ##
@@ -572,9 +572,11 @@ end
 """
     save_reconstruction(path, rec; provenance = Dict())
 
-Write a [`reconstruct_collapse`](@ref) result as JLD2 with the keys read by the plotting
-scripts: `bootstrap_result`, `plot_metadata`, `plot_data_sections`, `phys_fmt` and
-`fss_provenance` (which also records `chi2red` and `chi2red_y_only`).
+Write a [`reconstruct_collapse`](@ref) result to JLD2 under the keys the plotting scripts
+read — `bootstrap_result`, `plot_metadata`, `plot_data_sections`, `phys_fmt`,
+`fss_provenance` (which also records `chi2red`, `chi2red_y_only` and the χ²_red
+definition) — using plain containers only (no BSAHelper types), so the file can be read
+without reconstructing Julia types. [`load_reconstruction`](@ref) restores them.
 """
 function save_reconstruction(path::AbstractString, rec; provenance::AbstractDict = Dict{String,Any}())
     prov = merge(Dict{String,Any}(provenance),
@@ -582,9 +584,38 @@ function save_reconstruction(path::AbstractString, rec; provenance::AbstractDict
                                   "n_finite" => rec.n_finite, "n_done" => rec.n_done,
                                   "chi2red_definition" => "sigma_eff^2 = sigma_Y^2 + F'^2 sigma_X^2 - 2 F' sigma_XY, " *
                                                           "divided by N_data - N_free"))
-    jldsave(path; bootstrap_result = rec.result, plot_metadata = rec.metadata,
-            plot_data_sections = rec.sections, phys_fmt = rec.phys_fmt, fss_provenance = prov)
+    r = rec.result
+    result = Dict{String,Any}("param_means" => Dict{String,Float64}(r.param_means),
+                              "param_stds" => Dict{String,Float64}(r.param_stds),
+                              "n_success" => r.n_success, "n_trials" => r.n_trials,
+                              "bootstrap_samples" => [Dict{String,Float64}(d) for d in r.bootstrap_samples])
+    phys = Dict{String,Dict{String,Any}}(
+        key => merge(Dict{String,Any}(String(f) => getfield(nt, f) for f in keys(nt)),
+                     Dict{String,Any}("fields" => String.(collect(keys(nt)))))
+        for (key, nt) in rec.phys_fmt)
+    jldsave(path; format = "BSAHelper.Reconstruction", version = 1, bootstrap_result = result,
+            plot_metadata = Dict{String,Any}(rec.metadata), plot_data_sections = Vector{Matrix{Float64}}(rec.sections),
+            phys_fmt = phys, fss_provenance = prov)
     return path
+end
+
+"""
+    load_reconstruction(path) -> NamedTuple
+
+Read a file written by [`save_reconstruction`](@ref): `result::BootstrapResult`, `metadata`,
+`sections`, `phys_fmt` (as `plot_bsa_data_collapse` expects), `provenance`, `chi2red`,
+`chi2red_y_only`.
+"""
+function load_reconstruction(path::AbstractString)
+    f = JLD2.load(path)
+    get(f, "format", "") == "BSAHelper.Reconstruction" || throw(ArgumentError("$path was not written by save_reconstruction"))
+    r = f["bootstrap_result"]
+    result = BootstrapResult(r["param_means"], r["param_stds"], r["n_success"], r["n_trials"], r["bootstrap_samples"])
+    phys_fmt = Dict{String,NamedTuple}(
+        key => NamedTuple{Tuple(Symbol.(d["fields"]))}(Tuple(d[k] for k in d["fields"])) for (key, d) in f["phys_fmt"])
+    prov = f["fss_provenance"]
+    return (; result, metadata = f["plot_metadata"], sections = f["plot_data_sections"], phys_fmt, provenance = prov,
+            chi2red = prov["chi2red"], chi2red_y_only = prov["chi2red_y_only"])
 end
 
 end # module

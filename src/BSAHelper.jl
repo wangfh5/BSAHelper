@@ -43,12 +43,12 @@ using .WindowJoint: FitWindow, sliding_windows, replicate_rng,
     CollapseFitSpec, jitter_start, fit_windows, run_param_names,
     WindowJointRun, n_replicates, window_samples, save_run, load_run, merge_runs,
     window_joint_bootstrap, window_estimates, window_covariance, window_gls,
-    reconstruct_collapse, save_reconstruction
+    reconstruct_collapse, save_reconstruction, load_reconstruction
 export FitWindow, sliding_windows, replicate_rng
 export CollapseFitSpec, jitter_start, fit_windows, run_param_names
 export WindowJointRun, n_replicates, window_samples, save_run, load_run, merge_runs
 export window_joint_bootstrap, window_estimates, window_covariance, window_gls
-export reconstruct_collapse, save_reconstruction
+export reconstruct_collapse, save_reconstruction, load_reconstruction
 
 # Bootstrap statistics: correlated resampling, delta method, frozen-precision GLS
 using .BootstrapStats: covariance_factor, CorrelatedGaussian, draw_correlated,

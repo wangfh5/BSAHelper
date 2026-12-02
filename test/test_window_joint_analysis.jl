@@ -92,10 +92,18 @@ using Test
 
         mktempdir() do dir
             path = save_reconstruction(joinpath(dir, "v3_m2_R_L_12_24.jld2"), rm; provenance = Dict("fit" => "m2_R"))
-            f = load(path)
-            @test Set(keys(f)) == Set(["bootstrap_result", "plot_metadata", "plot_data_sections", "phys_fmt", "fss_provenance"])
-            @test f["fss_provenance"]["chi2red"] == rm.chi2red && f["fss_provenance"]["fit"] == "m2_R"
-            @test f["plot_metadata"]["chi2red_eff"] == rm.chi2red && f["plot_data_sections"] == rm.sections
+            # stored as plain containers only: readable without reconstructing BSAHelper types
+            stored = jldopen(path, "r") do f
+                Dict(k => f[k] for k in keys(f))
+            end
+            @test stored["bootstrap_result"] isa Dict{String,Any} && stored["phys_fmt"] isa Dict{String,Dict{String,Any}}
+            @test stored["fss_provenance"]["chi2red"] == rm.chi2red && stored["fss_provenance"]["fit"] == "m2_R"
+            @test stored["plot_metadata"]["chi2red_eff"] == rm.chi2red && stored["plot_data_sections"] == rm.sections
+            back = load_reconstruction(path)
+            @test back.result.param_means == rm.result.param_means && back.result.n_success == rm.result.n_success
+            @test back.result.bootstrap_samples == rm.result.bootstrap_samples
+            @test isequal(back.phys_fmt, rm.phys_fmt) && back.chi2red == rm.chi2red
+            @test isequal(back.metadata, rm.metadata) && back.sections == rm.sections
         end
     end
 
