@@ -82,6 +82,12 @@ using BSAHelper.BootstrapStats: covariance_factor, CorrelatedGaussian, draw_corr
         @test std(res.intercepts) ≈ res.plugin.intercept_sigma rtol = 0.05   # frozen-precision GLS is consistent
         @test gls_line_bootstrap(x, S; covariance = C).covariance == C
         @test_throws ArgumentError gls_line_bootstrap(x, S[1:4, :])
+        # rank-deficient covariance (two identical windows): refused instead of a spurious fit
+        t = [1.0, 2.0, 4.0]
+        @test_throws ArgumentError gls_line_bootstrap([0.0, 1.0], hcat(t, t))
+        @test_throws ArgumentError gls_line_bootstrap([0.0, 1.0, 2.0], hcat(S[:, 1], S[:, 1] .* (1 + 1e-14), S[:, 2]))
+        @test_throws ArgumentError precision_matrix([1.0 1.0; 1.0 1.0])
+        @test precision_matrix(C) ≈ inv(C)
         @test_throws DimensionMismatch gls_line_bootstrap(x[1:3], S)
     end
 end

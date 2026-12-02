@@ -110,13 +110,19 @@ delta_covariance(f, p::AbstractVector{<:Real}, cov::AbstractMatrix{<:Real}; rel_
 """
     precision_matrix(C) -> Matrix{Float64}
 
-Inverse of a positive definite covariance `C` (via Cholesky); throws if `C` is not positive
-definite, e.g. when there are not more bootstrap replicates than observations.
+Inverse of a positive definite covariance `C` (via Cholesky). Throws if `C` is numerically
+rank deficient (smallest eigenvalue ≤ `n·eps·λmax`), e.g. two identical observations or
+not more bootstrap replicates than observations: Cholesky can accept such a matrix with a
+round-off pivot and return a huge, meaningless precision.
 """
 function precision_matrix(C::AbstractMatrix{<:Real})
-    F = cholesky(Symmetric(Matrix{Float64}(C)); check = false)
-    issuccess(F) || throw(ArgumentError("covariance is not positive definite"))
-    return inv(F)
+    S = Symmetric(Matrix{Float64}(C))
+    ev = eigvals(S)
+    n = size(S, 1)
+    tol = n * eps() * maximum(abs, ev; init = 0.0)
+    rank = count(>(tol), ev)
+    rank == n || throw(ArgumentError("covariance is not positive definite (numerical rank $rank of $n)"))
+    return inv(cholesky(S))
 end
 
 """
