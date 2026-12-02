@@ -8,7 +8,6 @@ using Logging
 using Base.Threads
 using ProgressMeter
 using DataProcessforDQMC: round_error, format_value_error, iqr_fence_filter, compute_cr_m2_covariance
-using ..GPCollapse: CollapseDataset, collapse_start, collapse_param_names
 
 # Import BSACore from parent scope (must be included before this module)
 import ..BSACore
@@ -457,7 +456,7 @@ function bootstrap_bsa_analysis(problem::BSAProblem,
     return summarize_bootstrap(samples, successes_atomic[], cfg.n_samples)
 end
 
-# Robust statistics + console summary shared by the single-observable and joint-collapse bootstrap.
+# Robust statistics + console summary of a bootstrap run.
 function summarize_bootstrap(samples::Vector{Dict{String,Float64}}, successes::Int, n_samples::Int)
     if isempty(samples)
         @error "No successful bootstrap samples"
@@ -476,76 +475,6 @@ function summarize_bootstrap(samples::Vector{Dict{String,Float64}}, successes::I
     println("Use extract_physical_params() to convert to physical quantities (Uc, ν, η)")
     println("="^60 * "\n")
     return result
-end
-
-"""
-    bootstrap_bsa_analysis(problems::AbstractVector{BSAProblem}, cfg, bsa_cfg, start_centers)
-
-Joint-collapse bootstrap: every trial resamples each problem independently
-(`y ± y_err`, `x ± x_err`) and fits all observables as one joint collapse (shared `Tc, c1[, c3]`
-taken from `start_centers[1]`; per-observable `c2, θ` from `start_centers[d]`) via
-`fit_bsa_collapse` (either backend). This is unrelated to the window-joint bootstrap of
-the V3 scripts, which shares resamples across fit windows.
-
-Sample keys follow `collapse_param_names`: `Tc`, `c1`, (`c3`), then `c2_0`, `theta0_0`, …
-for observable 0, `c2_1`, … for observable 1 (0-based, as in `new_bfss-rs`).
-"""
-function bootstrap_bsa_analysis(problems::AbstractVector{BSAProblem},
-                                cfg::BootstrapConfig,
-                                bsa_cfg::BSACore.BSAConfig,
-                                start_centers::AbstractVector)
-    length(problems) == length(start_centers) ||
-        throw(ArgumentError("need one start center per problem"))
-    rel_err = Float64(cfg.y_sample_relative_error)
-    (isfinite(rel_err) && rel_err >= 0) ||
-        throw(ArgumentError("BootstrapConfig.y_sample_relative_error must be a finite, non-negative value"))
-    datas = filter_problem_data.(problems)
-    if any(isempty, datas)
-        @error "No data points available after filtering for at least one problem"
-        return nothing
-    end
-    centers = BSACore.ensure_parameters.(start_centers)
-    correction = BSACore.gp_correction(bsa_cfg)
-    names = collapse_param_names(correction, length(problems))
-    cfg.seed !== nothing && Random.seed!(cfg.seed)
-
-    cols = [(L = Float64.(d.L), x = Float64.(d[:, p.x_col]), y = Float64.(d[:, p.y_col]),
-             dy = Float64.(d[:, p.y_err_col]),
-             dx = p.x_err_col === nothing ? zeros(nrow(d)) : Float64.(d[:, p.x_err_col]))
-            for (p, d) in zip(problems, datas)]
-
-    println("="^60)
-    println("Joint-collapse bootstrap BSA analysis: ", join((p.name for p in problems), " + "))
-    println("Number of bootstrap samples: $(cfg.n_samples) on $(nthreads()) thread(s)")
-    println("="^60)
-
-    samples = Dict{String,Float64}[]
-    samples_lock = ReentrantLock()
-    successes = Atomic{Int}(0)
-    progress = Progress(cfg.n_samples, desc="Joint-collapse bootstrap: ", barglyphs=BarGlyphs("[=> ]"), barlen=50)
-    @threads for n in 1:cfg.n_samples
-        sets = map(cols) do c
-            y = c.y .+ c.dy .* randn(length(c.y))
-            CollapseDataset(c.L, c.x .+ c.dx .* randn(length(c.x)), y, abs.(y) .* rel_err)
-        end
-        ps = [randomise_parameters(c, cfg) for c in centers]
-        start = collapse_start(ps; correction=correction,
-                               Tc_init=ps[1].Tc_init, c1_init=ps[1].c1_init, c3_init=ps[1].c3_init,
-                               Tc_fixed=ps[1].Tc_fixed, c1_fixed=ps[1].c1_fixed, c3_fixed=ps[1].c3_fixed)
-        fit = BSACore.fit_bsa_collapse(bsa_cfg, sets, start)
-        if fit.ok
-            lock(samples_lock) do
-                push!(samples, Dict{String,Float64}(zip(names, fit.params)))
-            end
-            atomic_add!(successes, 1)
-        elseif cfg.keep_failed
-            lock(samples_lock) do
-                push!(samples, Dict{String,Float64}())
-            end
-        end
-        next!(progress)
-    end
-    return summarize_bootstrap(samples, successes[], cfg.n_samples)
 end
 
 ## -------------------------------------------------------------------------- ##

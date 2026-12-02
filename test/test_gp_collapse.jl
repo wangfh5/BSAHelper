@@ -237,9 +237,8 @@ end
     end
 
     @testset "bootstrap with backend = :julia" begin
-        df = DataFrame(L = Int.(R.L), U = R.x, R = R.y, dR = R.dy, m2 = M.y, dm2 = M.dy)
+        df = DataFrame(L = Int.(R.L), U = R.x, R = R.y, dR = R.dy)
         pR = BSAProblem(name = "R", L_values = [8, 12, 16, 24], data = df, x_col = :U, y_col = :R, y_err_col = :dR)
-        pM = BSAProblem(name = "m2", L_values = [8, 12, 16, 24], data = df, x_col = :U, y_col = :m2, y_err_col = :dm2)
         cfg = BootstrapConfig(n_samples = 8, seed = 7, y_sample_relative_error = 0.01,
                               jitter_params = Dict(:Tc_init => 0.02))
         centerR = (Tc_init = 3.7, c1_init = 0.9, c2_init = 0.0, c2_fixed = true)
@@ -253,11 +252,6 @@ end
         meta, sec, phys = prepare_bootstrap_plot_data(pR, res, JULIA_CFG0; base_params = centerR)
         @test meta["fit_n_freeparams"] == 5 && meta["n_freeparams"] == 0
         @test haskey(phys, "Uc") && meta["p0"] == (res.param_means["Tc"], res.param_stds["Tc"])
-
-        joint = bootstrap_bsa_analysis([pR, pM], cfg, JULIA_CFG0, [centerR, (c2_init = -0.5,)])
-        @test joint.n_success == 8
-        @test joint.param_means["c2_1"] ≈ -0.7 atol = 0.03
-        @test haskey(extract_physical_params(joint), "nu")
     end
 end
 

@@ -50,7 +50,6 @@ cfg = BSAConfig(backend = :julia, scaling_form = 0, use_mc = false,
 run_bsa_fit(cfg, params, L, x, y, dy)            # → (metadata, data_sections)，与 parse_bsa_output 同构
 fit_bsa_collapse(cfg, datasets, start)           # 多观测量；backend = :cli 时调用 new_bfss-rs -n K
 bootstrap_bsa_analysis(problem, bcfg, cfg, centers)                  # 单观测量（无临时文件）
-bootstrap_bsa_analysis([pR, pM], bcfg, cfg, [centerR, centerM])     # joint-collapse bootstrap（多观测量联合坍塌）
 prepare_bootstrap_plot_data(problem, result, cfg; base_params)      # 直接用于 plot_bsa_data_collapse
 ```
 
