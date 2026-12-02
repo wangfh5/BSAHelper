@@ -297,3 +297,4 @@ using Test
 end
 
 include("test_gp_collapse.jl")
+include("test_window_joint.jl")

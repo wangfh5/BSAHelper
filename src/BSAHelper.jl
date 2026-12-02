@@ -3,6 +3,7 @@ module BSAHelper
 include("gp_collapse.jl")
 include("bsa_core.jl")
 include("bsa_bootstrap.jl")
+include("window_joint.jl")
 
 using .GPCollapse: CollapseDataset, CollapseStart, CollapseFit, GP_CORRECTIONS,
     scaling_form, collapse_param_names, collapse_start, collapse_nll,
@@ -34,6 +35,16 @@ export fit_collapse, evaluate_collapse, n_free, collapse_parameters, collapse_ch
 export point_predictions, scaling_curve
 export run_bsa_fit, fit_bsa_collapse, bsa_collapse_start, collapse_bsa_output
 export write_bsa_input, read_bsa_input, write_bsa_output
+
+# Window-joint bootstrap of sliding-window collapses
+using .WindowJoint: FitWindow, sliding_windows, replicate_rng,
+    CollapseFitSpec, jitter_start, fit_windows, run_param_names,
+    WindowJointRun, n_replicates, window_samples, save_run, load_run, merge_runs,
+    window_joint_bootstrap
+export FitWindow, sliding_windows, replicate_rng
+export CollapseFitSpec, jitter_start, fit_windows, run_param_names
+export WindowJointRun, n_replicates, window_samples, save_run, load_run, merge_runs
+export window_joint_bootstrap
 
 # Optional plotting module (implemented via package extensions to avoid hard deps on PyPlot)
 include("bsa_plotting.jl")

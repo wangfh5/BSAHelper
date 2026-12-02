@@ -70,6 +70,10 @@ The remaining modules:
    - Provides `prepare_bootstrap_plot_data()` to inject bootstrap errors into BSA output for plotting
    - **Design note**: Bootstrap samples are written with relative errors (`y_sample_relative_error`) to avoid treating each sample as exact
 
+2b. **`window_joint.jl` (WindowJoint)**: window-joint bootstrap of sliding-window collapses
+   - Every replicate `k` draws one resample (`resample(replicate_rng(master_seed, k))`, caller-supplied) and fits every window and every `CollapseFitSpec` on it
+   - Independent parts: windows, replicate streams, `fit_windows`, `WindowJointRun` storage/merge (`save_run`/`load_run`/`merge_runs`), the threaded loop with resume/checkpoints
+
 3. **`bsa_plotting.jl` (BSAPlotting)**: Visualization via package extension
    - Implemented as a package extension (`ext/BSAHelperPyPlotExt.jl`) to avoid hard PyPlot dependency
    - Only loads when user has `PyPlot` and `LaTeXStrings` installed
