@@ -61,7 +61,7 @@ end
     end
 
     @testset "replicate loop, slices, resume, storage" begin
-        run = window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 4, master_seed = 11,
+        run = window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 4, master_seed = 11, fingerprint = "fp1",
                                      nominal = nominal, meta = Dict("source" => "test"), progress = false)
         @test run.fits == [:R_U, :m2_R] && all(run.done) && n_replicates(run) == 4
         @test size(run.params[:R_U]) == (4, 3, 6) && size(run.nominal[:m2_R]) == (3, 6)
@@ -71,29 +71,55 @@ end
         @test_throws ArgumentError window_samples(run, :R_U, "nu")
 
         # slices merged == full run; resume completes a partial run identically
-        a = window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 4, master_seed = 11, reps = 1:2,
+        a = window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 4, master_seed = 11, fingerprint = "fp1", reps = 1:2,
                                    nominal = nominal, progress = false)
-        b = window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 4, master_seed = 11, reps = 3:4,
+        b = window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 4, master_seed = 11, fingerprint = "fp1", reps = 3:4,
                                    progress = false)
         @test count(a.done) == 2 && all(isnan, a.params[:R_U][3:4, :, :])
         merged = merge_runs(a, b)
         @test all(merged.done) && all(isequal(merged.params[f], run.params[f]) for f in run.fits)
         @test merged.nominal == run.nominal
         saved = Ref(0)
-        resumed = window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 4, master_seed = 11, resume = a,
+        resumed = window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 4, master_seed = 11, fingerprint = "fp1", resume = a,
                                          checkpoint = r -> (saved[] += 1), progress = false)
         @test saved[] >= 1 && all(isequal(resumed.params[f], run.params[f]) for f in run.fits)
         @test_throws ArgumentError merge_runs(a, window_joint_bootstrap(resample, specs, t.L, windows, cfg;
-                                              n = 4, master_seed = 12, reps = 1:1, progress = false))
+                                              n = 4, master_seed = 12, fingerprint = "fp1", reps = 1:1, progress = false))
+
+        # a different input fingerprint is refused by resume and merge, and the old one is kept
+        other = window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 4, master_seed = 11,
+                                       fingerprint = "fp2", reps = 3:4, progress = false)
+        @test_throws ArgumentError merge_runs(a, other)
+        @test_throws ArgumentError window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 4, master_seed = 11,
+                                                          fingerprint = "fp2", resume = a, progress = false)
+        @test a.fingerprint == "fp1"
+
+        # resume into more replicates: done ones keep their k, the rest are added
+        grown = window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 6, master_seed = 11,
+                                       fingerprint = "fp1", resume = run, progress = false)
+        six = window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 6, master_seed = 11,
+                                     fingerprint = "fp1", nominal = nominal, progress = false)
+        @test n_replicates(grown) == 6 && all(grown.done)
+        @test all(isequal(grown.params[f], six.params[f]) for f in run.fits) && grown.nominal == run.nominal
+        @test n_replicates(merge_runs(a, window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 6,
+                                      master_seed = 11, fingerprint = "fp1", reps = 5:6, progress = false))) == 6
+        @test_throws ArgumentError window_joint_bootstrap(resample, specs, t.L, windows, cfg; n = 3, master_seed = 11,
+                                                          fingerprint = "fp1", resume = run, progress = false)
 
         mktempdir() do dir
             path = joinpath(dir, "run.jld2")
-            save_run(path, run)
+            save_run(path, a)
+            save_run(path, run)                                              # replaces an existing checkpoint
             back = load_run(path)
             @test back.fits == run.fits && back.windows == run.windows && back.param_names == run.param_names
-            @test back.master_seed == 11 && back.done == run.done && back.meta["source"] == "test"
+            @test back.master_seed == 11 && back.fingerprint == "fp1" && back.done == run.done
+            @test back.meta["source"] == "test"
             @test all(isequal(back.params[f], run.params[f]) for f in run.fits) && back.nominal == run.nominal
             @test readdir(dir) == ["run.jld2"]                               # no temporary left behind
+            blocked = mkpath(joinpath(dir, "blocked"))                       # rename onto a non-empty directory fails
+            touch(joinpath(blocked, "x"))
+            @test_throws Exception save_run(blocked, run)
+            @test readdir(dir) == ["blocked", "run.jld2"]                    # temporary file cleaned up
         end
     end
 end

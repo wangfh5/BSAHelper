@@ -165,14 +165,16 @@ end
 
 Results of a window-joint bootstrap. `params[fit]` is replicate × window × parameter
 (`NaN` where a fit failed or a replicate is not `done`), `nominal[fit]` the window ×
-parameter fit of the unresampled table (absent when not fitted). `meta` carries free-form
-provenance (input fingerprints, settings).
+parameter fit of the unresampled table (absent when not fitted). `fingerprint` is the
+caller's identifier of the input data and fit settings; runs are only resumed or merged
+when it matches. `meta` carries free-form provenance.
 """
 struct WindowJointRun
     fits::Vector{Symbol}
     windows::Vector{FitWindow}
     param_names::Vector{String}
     master_seed::Int
+    fingerprint::String
     params::Dict{Symbol,Array{Float64,3}}
     nominal::Dict{Symbol,Matrix{Float64}}
     done::BitVector
@@ -181,12 +183,13 @@ end
 
 function WindowJointRun(fits::AbstractVector{Symbol}, windows::AbstractVector{FitWindow},
                         param_names::AbstractVector{<:AbstractString}, master_seed::Integer, n::Integer;
-                        meta::AbstractDict = Dict{String,Any}())
+                        fingerprint::AbstractString, meta::AbstractDict = Dict{String,Any}())
     n >= 1 || throw(ArgumentError("n must be ≥ 1"))
     allunique(fits) || throw(ArgumentError("fit names must be unique"))
     params = Dict(f => fill(NaN, n, length(windows), length(param_names)) for f in fits)
     return WindowJointRun(collect(fits), collect(windows), String.(param_names), Int(master_seed),
-                          params, Dict{Symbol,Matrix{Float64}}(), falses(n), Dict{String,Any}(meta))
+                          String(fingerprint), params, Dict{Symbol,Matrix{Float64}}(), falses(n),
+                          Dict{String,Any}(meta))
 end
 
 """Number of replicates the run was set up for (done or not)."""
@@ -208,9 +211,30 @@ function Base.show(io::IO, run::WindowJointRun)
           count(run.done), "/", n_replicates(run), " replicates done, master_seed = ", run.master_seed, ")")
 end
 
-same_layout(a::WindowJointRun, b::WindowJointRun) =
-    a.fits == b.fits && a.windows == b.windows && a.param_names == b.param_names &&
-    a.master_seed == b.master_seed && n_replicates(a) == n_replicates(b)
+# Runs can be resumed or merged only if they describe the same analysis: same fits, windows,
+# parameters, master seed and input fingerprint. The replicate count may differ.
+function check_compatible(a::WindowJointRun, b::WindowJointRun)
+    for (field, what) in ((:fits, "fits"), (:windows, "windows"), (:param_names, "parameters"),
+                          (:master_seed, "master seed"), (:fingerprint, "input fingerprint"))
+        getfield(a, field) == getfield(b, field) ||
+            throw(ArgumentError("runs differ in $what: $(repr(getfield(a, field))) vs $(repr(getfield(b, field)))"))
+    end
+    return nothing
+end
+
+# Copy of `run` with room for `n ≥ n_replicates(run)` replicates (existing ones keep their k).
+function resized(run::WindowJointRun, n::Integer)
+    n0 = n_replicates(run)
+    n >= n0 || throw(ArgumentError("cannot shrink a run from $n0 to $n replicates"))
+    params = Dict{Symbol,Array{Float64,3}}()
+    for (fit, a) in run.params
+        b = fill(NaN, n, size(a, 2), size(a, 3))
+        b[1:n0, :, :] .= a
+        params[fit] = b
+    end
+    return WindowJointRun(run.fits, run.windows, run.param_names, run.master_seed, run.fingerprint, params,
+                          copy(run.nominal), [run.done; falses(n - n0)], copy(run.meta))
+end
 
 const RUN_FORMAT = "BSAHelper.WindowJointRun"
 const RUN_VERSION = 1
@@ -222,24 +246,31 @@ Write `run` to a JLD2 file as plain arrays (no Julia types), atomically (tempora
 rename), so an interrupted write never corrupts an existing checkpoint.
 """
 function save_run(path::AbstractString, run::WindowJointRun)
-    tmp = string(path, ".tmp-", getpid())
-    jldopen(tmp, "w") do f
-        f["format"] = RUN_FORMAT
-        f["version"] = RUN_VERSION
-        f["fits"] = String.(run.fits)
-        f["Lmin"] = [w.Lmin for w in run.windows]
-        f["Lmax"] = [w.Lmax for w in run.windows]
-        f["rows"] = [w.rows for w in run.windows]
-        f["param_names"] = run.param_names
-        f["master_seed"] = run.master_seed
-        f["done"] = collect(run.done)
-        f["meta"] = run.meta
-        for fit in run.fits
-            f["params/$fit"] = run.params[fit]
-            haskey(run.nominal, fit) && (f["nominal/$fit"] = run.nominal[fit])
+    tmp = string(path, ".tmp-", getpid(), "-", objectid(run))
+    try
+        jldopen(tmp, "w") do f
+            f["format"] = RUN_FORMAT
+            f["version"] = RUN_VERSION
+            f["fits"] = String.(run.fits)
+            f["Lmin"] = [w.Lmin for w in run.windows]
+            f["Lmax"] = [w.Lmax for w in run.windows]
+            f["rows"] = [w.rows for w in run.windows]
+            f["param_names"] = run.param_names
+            f["master_seed"] = run.master_seed
+            f["fingerprint"] = run.fingerprint
+            f["done"] = collect(run.done)
+            f["meta"] = run.meta
+            for fit in run.fits
+                f["params/$fit"] = run.params[fit]
+                haskey(run.nominal, fit) && (f["nominal/$fit"] = run.nominal[fit])
+            end
         end
+        # rename(2) replaces `path` atomically; `mv(...; force = true)` would delete it first.
+        Base.Filesystem.rename(tmp, path)
+    catch
+        rm(tmp; force = true)
+        rethrow()
     end
-    mv(tmp, path; force = true)
     return path
 end
 
@@ -256,25 +287,22 @@ function load_run(path::AbstractString)
         windows = [FitWindow(a, b, r) for (a, b, r) in zip(f["Lmin"], f["Lmax"], f["rows"])]
         nominal = Dict{Symbol,Matrix{Float64}}(fit => f["nominal/$fit"] for fit in fits if haskey(f, "nominal/$fit"))
         params = Dict{Symbol,Array{Float64,3}}(fit => f["params/$fit"] for fit in fits)
-        return WindowJointRun(fits, windows, f["param_names"], f["master_seed"], params, nominal,
-                              BitVector(f["done"]), f["meta"])
+        return WindowJointRun(fits, windows, f["param_names"], f["master_seed"], f["fingerprint"], params,
+                              nominal, BitVector(f["done"]), f["meta"])
     end
 end
 
 """
     merge_runs(runs...) -> WindowJointRun
 
-Combine runs of the same layout (fits, windows, parameters, master seed, replicate count)
-that cover different replicates, e.g. slices run on different machines. A replicate done in
+Combine runs of the same analysis (fits, windows, parameters, master seed and input
+`fingerprint` must match) that cover different replicates, e.g. slices run on different
+machines. The result holds the largest replicate count among them. A replicate done in
 several runs must agree exactly. `meta` and `nominal` come from the first run that has them.
 """
 function merge_runs(first_run::WindowJointRun, others::WindowJointRun...)
-    for r in others
-        same_layout(first_run, r) || throw(ArgumentError("runs differ in fits, windows, parameters, seed or size"))
-    end
-    out = WindowJointRun(first_run.fits, first_run.windows, first_run.param_names, first_run.master_seed,
-                         Dict(f => copy(a) for (f, a) in first_run.params), copy(first_run.nominal),
-                         copy(first_run.done), copy(first_run.meta))
+    foreach(r -> check_compatible(first_run, r), others)
+    out = resized(first_run, maximum(n_replicates, (first_run, others...)))
     for r in others, k in findall(r.done)
         for fit in out.fits
             new = view(r.params[fit], k, :, :)
@@ -295,7 +323,7 @@ end
 ## -------------------------------------------------------------------------- ##
 
 """
-    window_joint_bootstrap(resample, specs, L, windows, cfg; n, master_seed, reps = 1:n,
+    window_joint_bootstrap(resample, specs, L, windows, cfg; n, master_seed, fingerprint, reps = 1:n,
                            nominal = nothing, resume = nothing, meta = Dict(),
                            checkpoint = nothing, checkpoint_interval = 600, progress = true)
         -> WindowJointRun
@@ -305,8 +333,11 @@ Window-joint bootstrap. Replicate `k` draws `obs = resample(replicate_rng(master
 `specs[fit]::CollapseFitSpec` on every window with that same `obs` ([`fit_windows`](@ref)).
 Start jitter, if any, uses `replicate_rng(master_seed, k; stream = 1)`.
 
+- `fingerprint` identifies the input data and fit settings (e.g. a hash of the primitive
+  file and the fit configuration); it is stored with the run.
 - `reps` selects the replicates to run (a slice of `1:n`); replicates already `done` in
-  `resume` are skipped, and `resume` must have the same layout.
+  `resume` are skipped. `resume` must describe the same analysis (including `fingerprint`)
+  and may hold fewer replicates than `n`: its results keep their k and the rest are added.
 - `nominal`: the unresampled table, fitted once without jitter (skipped if `resume` has it).
 - `checkpoint(run)` is called at most every `checkpoint_interval` seconds and at the end,
   e.g. `checkpoint = r -> save_run(path, r)`.
@@ -316,7 +347,7 @@ it receives. Results depend only on `master_seed` and `k`.
 """
 function window_joint_bootstrap(resample, specs::AbstractDict{Symbol,CollapseFitSpec},
                                 L::AbstractVector{<:Real}, windows::AbstractVector{FitWindow}, cfg::BSAConfig;
-                                n::Integer, master_seed::Integer, reps = 1:n,
+                                n::Integer, master_seed::Integer, fingerprint::AbstractString, reps = 1:n,
                                 nominal::Union{Nothing,AbstractDict{Symbol}} = nothing,
                                 resume::Union{Nothing,WindowJointRun} = nothing,
                                 meta::AbstractDict = Dict{String,Any}(),
@@ -325,11 +356,11 @@ function window_joint_bootstrap(resample, specs::AbstractDict{Symbol,CollapseFit
     fits = sort!(collect(keys(specs)))
     names = run_param_names(cfg)
     all(k -> 1 <= k <= n, reps) || throw(ArgumentError("reps must lie in 1:$n"))
-    run = WindowJointRun(fits, windows, names, master_seed, n; meta)
+    run = WindowJointRun(fits, windows, names, master_seed, n; fingerprint, meta)
     if resume !== nothing
-        same_layout(run, resume) || throw(ArgumentError("resume run has a different layout"))
-        run = merge_runs(resume)
-        merge!(run.meta, meta)
+        n >= n_replicates(resume) || throw(ArgumentError("resume run has more than n = $n replicates"))
+        run = merge_runs(resume, run)
+        foreach(((k, v),) -> haskey(run.meta, k) || (run.meta[k] = v), meta)
     end
     if nominal !== nothing
         for fit in fits

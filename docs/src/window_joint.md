@@ -37,6 +37,7 @@ resample(rng) = Dict(:U => U, :R => draw_R(rng), :m2 => draw_m2(rng))   # 模型
 
 run = window_joint_bootstrap(resample, specs, L, windows, cfg;
                              n = 1000, master_seed = 12345,
+                             fingerprint = input_fingerprint,          # 标识输入数据与拟合设置
                              nominal = Dict(:U => U, :R => R, :m2 => m2),
                              checkpoint = r -> save_run("run.jld2", r))
 
@@ -44,6 +45,8 @@ window_samples(run, :R_U, "Tc")    # 1000 × 窗口数，每行一个 replicate
 ```
 
 - 分片运行：`reps = 1:500` 和 `reps = 501:1000` 分别运行，再 `merge_runs(load_run(a), load_run(b))`；结果与一次跑完相同。
-- 续算：`resume = load_run(path)` 跳过已完成的 replicate。
+- 续算：`resume = load_run(path)` 跳过已完成的 replicate；`n` 可以大于原来的 replicate 数（例如 1000 → 2000），已完成的结果保留原编号。
+- 指纹：`fingerprint` 由调用方给出，标识输入数据与拟合设置（例如 primitive 文件的 SHA 加拟合配置）。续算和 `merge_runs` 都要求指纹一致，否则报错。
+- checkpoint 用同目录临时文件加 rename 原子替换，写入中断不会丢失旧文件。
 - 误差 `yerr` 可以是固定向量（如由名义值协方差传播得到的 BSA 误差），也可以是重采样表中的键。
 - 初值抖动：`CollapseFitSpec(...; jitter = Dict(:Tc_init => 0.05))`，使用独立的随机流 `stream = 1`，不影响重采样。
