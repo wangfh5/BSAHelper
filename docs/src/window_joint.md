@@ -1,0 +1,52 @@
+# 模块：window_joint.jl（window-joint bootstrap）
+
+`BSAHelper.WindowJoint` 实现滑动窗口数据坍塌的 window-joint bootstrap：每个 replicate 对整张数据表抽一次重采样，再用这同一份重采样拟合所有窗口、所有拟合。窗口估计因此可以按 replicate 合并，并保留窗口之间的协方差（例如对 $1/L_{\max}$ 做 GLS 外推）。
+
+它和单观测量的 `bootstrap_bsa_analysis` 不同：后者每次只拟合一个窗口，各点独立加 $y \pm \sigma_y$ 扰动。
+
+## 部件
+
+各部件之间只通过下列数据结构交互，可以单独使用和测试。
+
+| 部件 | 作用 |
+|---|---|
+| `FitWindow`、`sliding_windows(L; width)` | 窗口：尺寸范围和它在数据表中选中的行 |
+| `replicate_rng(master_seed, k; stream)` | 第 `k` 个 replicate 的随机流，只取决于 `(master_seed, k, stream)` |
+| `CollapseFitSpec`、`fit_windows` | 一个拟合（`y` 对 `x`、误差、初值、初值抖动）在一份数据上对所有窗口的结果 |
+| `WindowJointRun`、`window_samples` | replicate × 窗口 × 参数 的结果数组，以及名义值拟合 |
+| `save_run`、`load_run`、`merge_runs` | JLD2 存取（原子写入）、按 replicate 分片合并 |
+| `window_joint_bootstrap` | replicate 循环：多线程、续算、定期 checkpoint |
+
+重采样怎么抽取取决于模型（例如按 primitive 的协方差抽样再推导观测量），由调用方以 `resample(rng)` 提供。
+
+## 用法
+
+```julia
+using BSAHelper
+
+cfg = BSAConfig(backend = :julia, scaling_form = 0, use_mc = false)
+windows = sliding_windows(L; width = 6)
+specs = Dict(
+    :R_U  => CollapseFitSpec(x = :U, y = :R, yerr = dR,
+                             start = BSAParameters(Tc_init = 3.8, c1_init = 0.9, c2_init = 0.0, c2_fixed = true)),
+    :m2_R => CollapseFitSpec(x = :R, y = :m2, yerr = dm2,
+                             start = BSAParameters(Tc_init = 0.0, Tc_fixed = true, c1_init = 0.0, c1_fixed = true,
+                                                   c2_init = -1.0)),
+)
+resample(rng) = Dict(:U => U, :R => draw_R(rng), :m2 => draw_m2(rng))   # 模型相关
+
+run = window_joint_bootstrap(resample, specs, L, windows, cfg;
+                             n = 1000, master_seed = 12345,
+                             fingerprint = input_fingerprint,          # 标识输入数据与拟合设置
+                             nominal = Dict(:U => U, :R => R, :m2 => m2),
+                             checkpoint = r -> save_run("run.jld2", r))
+
+window_samples(run, :R_U, "Tc")    # 1000 × 窗口数，每行一个 replicate
+```
+
+- 分片运行：`reps = 1:500` 和 `reps = 501:1000` 分别运行，再 `merge_runs(load_run(a), load_run(b))`；结果与一次跑完相同。
+- 续算：`resume = load_run(path)` 跳过已完成的 replicate；`n` 可以大于原来的 replicate 数（例如 1000 → 2000），已完成的结果保留原编号。
+- 指纹：`fingerprint` 由调用方给出，标识输入数据与拟合设置（例如 primitive 文件的 SHA 加拟合配置）。续算和 `merge_runs` 都要求指纹一致，否则报错。
+- checkpoint 用同目录临时文件加 rename 原子替换，写入中断不会丢失旧文件。
+- 误差 `yerr` 可以是固定向量（如由名义值协方差传播得到的 BSA 误差），也可以是重采样表中的键。
+- 初值抖动：`CollapseFitSpec(...; jitter = Dict(:Tc_init => 0.05))`，使用独立的随机流 `stream = 1`，不影响重采样。

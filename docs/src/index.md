@@ -30,6 +30,7 @@ gp_collapse.jl     ← 求解：纯 Julia GP 坍缩（backend = :julia，多观�
 bsa_core.jl        ← 核心：BSAConfig 后端分发（外部 BSA 可执行文件 / gp_collapse）
     ↓
 bsa_bootstrap.jl   ← 增强：Bootstrap 重采样提供稳健误差估计
+window_joint.jl    ← 增强：window-joint bootstrap（所有窗口共用同一组重采样）
     ↓
 bsa_plotting.jl    ← 扩展：基于 PyPlot 的绘图输出（可选）
 ```
