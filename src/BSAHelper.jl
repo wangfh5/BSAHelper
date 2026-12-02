@@ -1,7 +1,9 @@
 module BSAHelper
 
 include("gp_collapse.jl")
+include("bootstrap_stats.jl")
 include("bsa_core.jl")
+include("stat_utils.jl")
 include("bsa_bootstrap.jl")
 include("window_joint.jl")
 
@@ -45,6 +47,12 @@ export FitWindow, sliding_windows, replicate_rng
 export CollapseFitSpec, jitter_start, fit_windows, run_param_names
 export WindowJointRun, n_replicates, window_samples, save_run, load_run, merge_runs
 export window_joint_bootstrap
+
+# Bootstrap statistics: correlated resampling, delta method, frozen-precision GLS
+using .BootstrapStats: covariance_factor, CorrelatedGaussian, draw_correlated,
+    delta_gradient, delta_covariance, precision_matrix, gls_line, gls_line_bootstrap
+export covariance_factor, CorrelatedGaussian, draw_correlated
+export delta_gradient, delta_covariance, precision_matrix, gls_line, gls_line_bootstrap
 
 # Optional plotting module (implemented via package extensions to avoid hard deps on PyPlot)
 include("bsa_plotting.jl")

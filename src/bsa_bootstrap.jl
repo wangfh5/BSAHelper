@@ -7,7 +7,7 @@ using Printf
 using Logging
 using Base.Threads
 using ProgressMeter
-using DataProcessforDQMC: round_error, format_value_error, iqr_fence_filter, compute_cr_m2_covariance
+using ..StatUtils: round_error, format_value_error, iqr_fence_filter, compute_cr_m2_covariance
 
 # Import BSACore from parent scope (must be included before this module)
 import ..BSACore
@@ -150,7 +150,7 @@ function compute_statistics(samples::Vector{Dict{String,Float64}})
         values = [sample[key] for sample in samples if haskey(sample, key) && isfinite(sample[key])]
         isempty(values) && continue
 
-        # NOTE: DataProcessforDQMC.iqr_fence_filter returns a NamedTuple:
+        # NOTE: iqr_fence_filter (StatUtils) returns a NamedTuple:
         # (; keep, filtered, removed_min, removed_max)
         res = iqr_fence_filter(values; k=10.0, min_n=8)
         values_used = res.filtered

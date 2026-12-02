@@ -74,6 +74,8 @@ The remaining modules:
    - Every replicate `k` draws one resample (`resample(replicate_rng(master_seed, k))`, caller-supplied) and fits every window and every `CollapseFitSpec` on it
    - Independent parts: windows, replicate streams, `fit_windows`, `WindowJointRun` storage/merge (`save_run`/`load_run`/`merge_runs`), the threaded loop with resume/checkpoints
 
+2c. **`bootstrap_stats.jl` (BootstrapStats)**: collapse-independent statistics (`CorrelatedGaussian`/`draw_correlated`, `delta_covariance`, `gls_line`/`gls_line_bootstrap`)
+
 3. **`bsa_plotting.jl` (BSAPlotting)**: Visualization via package extension
    - Implemented as a package extension (`ext/BSAHelperPyPlotExt.jl`) to avoid hard PyPlot dependency
    - Only loads when user has `PyPlot` and `LaTeXStrings` installed
@@ -134,7 +136,7 @@ The package uses a three-layer naming system to handle BSA's ambiguous output fo
 Bootstrap fits can occasionally converge to pathological local minima (e.g., `Tc` far outside data range). To handle this:
 - `compute_statistics()` applies IQR-based outlier filtering (Tukey fence with `k=10.0`)
 - Removes extreme tails while preserving legitimate broad distributions
-- Uses `DataProcessforDQMC.iqr_fence_filter()` for consistent filtering logic
+- Uses `StatUtils.iqr_fence_filter()` (copied verbatim from DataProcessforDQMC a5dc1c1) for consistent filtering logic
 
 ### Plotting Extension System
 
@@ -162,8 +164,8 @@ The plotting module uses Julia 1.9+ package extensions:
 
 ## Dependencies
 
-- **Registered**: DataFrames, Interpolations, Logging, Printf, ProgressMeter, Random, Statistics
-- **Unregistered**: DataProcessforDQMC (from https://github.com/wangfh5/DataProcessforDQMC.jl)
+- **Registered / stdlib**: DataFrames, Interpolations, LinearAlgebra, Logging, Printf, ProgressMeter, Random, Statistics
+- **No unregistered dependencies**: the few helpers formerly taken from DataProcessforDQMC live in `src/stat_utils.jl` (`StatUtils`, not exported)
 - **Optional (for plotting)**: PyPlot, LaTeXStrings (loaded via package extension)
 
 ## Julia Version

@@ -77,7 +77,6 @@ julia --threads 4 ising_square_binder_bootstrap.jl
 ```
 
 The script activates and instantiates a local Julia environment (`Project.toml`) automatically on first run.
-It will also fetch `DataProcessforDQMC.jl` (an unregistered dependency) as needed.
 The first run may take longer because `PyPlot.jl`/`PyCall.jl` can set up a Python backend automatically.
 
 ## Outputs

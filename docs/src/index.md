@@ -31,6 +31,7 @@ bsa_core.jl        ← 核心：BSAConfig 后端分发（外部 BSA 可执行文
     ↓
 bsa_bootstrap.jl   ← 增强：Bootstrap 重采样提供稳健误差估计
 window_joint.jl    ← 增强：window-joint bootstrap（所有窗口共用同一组重采样）
+bootstrap_stats.jl ← 统计：相关高斯重抽样、Δ 方法、冻结精度 GLS（不依赖坍塌代码）
     ↓
 bsa_plotting.jl    ← 扩展：基于 PyPlot 的绘图输出（可选）
 ```
