@@ -441,22 +441,24 @@ end
 """
     add_chi2_text!(ax, metadata::Dict)
 
-Render the χ²_reduced text box. Prefers `metadata["chi2_eff"]` (σ_X-aware χ² that
-`prepare_bootstrap_plot_data` injects at bootstrap time via `chi2_interp`, with the
-m²-R C(0)-covariance folded in when `eta_type=:eta_phi`); falls back to
-`metadata["chi2"]` (BSA raw, y-error only) when the corrected value is absent —
-e.g. when loading older JLD2 files that predate the chi2_eff injection.
+Render the χ²_red text box. Uses, in order: `metadata["chi2red_eff"]` (the paper's χ²_red
+written by `reconstruct_collapse`), `metadata["chi2_eff"]` divided by the fit's degrees of
+freedom (σ_X-aware χ² from `prepare_bootstrap_plot_data`), or, for older files, the model's
+y-only χ² (`metadata["chi2"]`), which is then labelled "y-only".
 """
 function add_chi2_text!(ax, metadata::Dict)
-    haskey(metadata, "n_points") && haskey(metadata, "n_freeparams") || return
-    chi2 = get(metadata, "chi2_eff", get(metadata, "chi2", nothing))
-    chi2 === nothing && return
-
-    has_fit_dof = haskey(metadata, "fit_n_freeparams") || metadata["n_freeparams"] > 0
-    n_freeparams = get(metadata, "fit_n_freeparams", metadata["n_freeparams"])
-    dof = max(1, metadata["n_points"] - n_freeparams)
-    chi2_red = chi2 / dof
-    label = has_fit_dof ? "\\chi^2_{\\mathrm{red}}" : "\\chi^2/N"
+    if haskey(metadata, "chi2red_eff")
+        chi2_red, label = metadata["chi2red_eff"], "\\chi^2_{\\mathrm{red}}"
+    else
+        haskey(metadata, "n_points") && haskey(metadata, "n_freeparams") || return
+        chi2 = get(metadata, "chi2_eff", get(metadata, "chi2", nothing))
+        chi2 === nothing && return
+        has_fit_dof = haskey(metadata, "fit_n_freeparams") || metadata["n_freeparams"] > 0
+        n_freeparams = get(metadata, "fit_n_freeparams", metadata["n_freeparams"])
+        chi2_red = chi2 / max(1, metadata["n_points"] - n_freeparams)
+        label = has_fit_dof ? "\\chi^2_{\\mathrm{red}}" : "\\chi^2/N"
+        haskey(metadata, "chi2_eff") || (label *= "\\ \\mathrm{(y\\ only)}")
+    end
     ax.text(0.02, 0.95, @sprintf("\$%s = %.2f\$", label, chi2_red),
             transform=ax.transAxes, fontsize=14,
             verticalalignment="top",
@@ -611,6 +613,15 @@ function plot_bsa_data_collapse(metadata::Dict, data_sections::Vector, phys_fmt:
             _check_prediction_alignment(raw_predictions, X, Y)
             mu_at_data = hasproperty(raw_predictions, :mu_zero) ?
                 raw_predictions.mu_zero : raw_predictions.mu
+            if xerr !== nothing
+                # same σ_eff as χ²_red: σ_Y² + F′²σ_X² − 2F′σ_XY
+                sigma_xy = get(metadata, "sigma_xy", nothing)
+                sigma_xy !== nothing && length(sigma_xy) != length(X) && throw(ArgumentError(
+                    "metadata[\"sigma_xy\"] must have the same length as scaled data"))
+                dmu = hasproperty(raw_predictions, :dmu_full_dX1) ?
+                    raw_predictions.dmu_full_dX1 : raw_predictions.dmu_dX1
+                residual_error = sqrt.(BSACore._effective_variance(E, dmu, xerr, sigma_xy))
+            end
         end
 
         fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 9),

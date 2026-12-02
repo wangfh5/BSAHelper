@@ -1,5 +1,8 @@
 # 模块二：`bsa_bootstrap.jl`
 
+!!! warning "弃用"
+    单观测量 `bootstrap_bsa_analysis` 已弃用（各点独立 y±σ 扰动、每次只拟合一个窗口、全局 RNG）。请改用 window-joint bootstrap：`window_joint_bootstrap` + `reconstruct_collapse`（见 window_joint 一页）。`prepare_bootstrap_plot_data` 的 `chi2_eff` 不含同点 σ_XY（m²–R 除外，且为近似式），论文规范的 χ²_red 由 `reconstruct_collapse` 给出。
+
 ## Bootstrap FSS 分析流程
 
 理解 Bootstrap 流程是掌握下文三个核心数据结构——[`BSAProblem`](@ref bsa_problem)、[`BootstrapConfig`](@ref bootstrap_config)、[`BootstrapResult`](@ref bootstrap_result)——的关键。完整的 Bootstrap FSS 分析包含以下步骤：

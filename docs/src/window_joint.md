@@ -50,3 +50,28 @@ window_samples(run, :R_U, "Tc")    # 1000 × 窗口数，每行一个 replicate
 - checkpoint 用同目录临时文件加 rename 原子替换，写入中断不会丢失旧文件。
 - 误差 `yerr` 可以是固定向量（如由名义值协方差传播得到的 BSA 误差），也可以是重采样表中的键。
 - 初值抖动：`CollapseFitSpec(...; jitter = Dict(:Tc_init => 0.05))`，使用独立的随机流 `stream = 1`，不影响重采样。
+
+## 窗口统计与 GLS 外推
+
+```julia
+window_estimates(run, :m2_R, "c2"; transform = c -> -1 - c)   # 各窗口 η 的均值、标准差、有限 replicate 数
+window_covariance(run, :R_U, "Tc")                             # 窗口间协方差（只用在所有选中窗口都有限的 replicate）
+window_gls(run, :R_U, "Tc"; windows = 3:12)                    # 对 1/Lmax 的冻结精度 GLS 外推（gls_line_bootstrap）
+```
+
+`transform` 逐个 replicate 作用（例如 ν 用 `c -> 1 / c`）。采用哪些窗口、用 GLS 还是包络平均，属于论文规则，由调用方决定。
+
+## 坍缩重建与 χ²_red
+
+`reconstruct_collapse(run, fit, w, spec, cfg, L, points)` 在窗口 `w` 的 replicate 均值处重建坍缩，并按论文规范计算
+
+$$\chi^2_{\rm red} = \frac{1}{N_{\rm data} - N_{\rm free}} \sum_i \frac{(Y_i - F(X_i))^2}{\sigma_Y^2 + F'^2 \sigma_X^2 - 2 F' \sigma_{XY}},$$
+
+用模型的逐点预测与导数，在缩放坐标中计算。
+
+- `points` 给出整张数据表（与 `L` 对齐）的 `x`、`y`、`sigma_y`；当 x 轴本身是观测量时再给 `sigma_x` 和同点协方差 `sigma_xy`（例如由 `delta_covariance` 从 primitive 的 jackknife 协方差传播）。耦合轴拟合省略这两项。也可以传一个函数 `rows -> NamedTuple`。
+- 重建时 BSA 点误差用 `sigma_y`（图中误差棒）。Form-1 默认对各参数先做 k = 10 的 IQR 栅栏，Form-0 不筛；ν 标注用各 replicate `1/c1` 的均值与标准差。
+- 返回的 `metadata` 中，`"chi2red_eff"` / `"chi2_eff"` 是上式的 χ²_red / χ²，`"sigma_xy"` 是缩放后的 σ_XY；模型自身的 y-only χ² 只以 `"chi2_y_only"` 保存（不再叫 `"chi2"`）。标准图（`plot_bsa_data_collapse`）的 χ²_red 文本框和残差面板都用这一套 σ_eff。
+- `save_reconstruction(path, rec; provenance)` 按绘图脚本读取的键（`bootstrap_result`、`plot_metadata`、`plot_data_sections`、`phys_fmt`、`fss_provenance`）写 JLD2，`fss_provenance` 同时记录 `chi2red` 与 `chi2red_y_only`。
+
+与旧接口的区别：`prepare_bootstrap_plot_data` 的 `chi2_eff` 不含 σ_XY（仅 m²–R 用近似 `σ_XY = Y(1−X)(σ_Y/Y)²`）；单观测量 `bootstrap_bsa_analysis` 已弃用。

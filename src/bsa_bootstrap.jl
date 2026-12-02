@@ -370,11 +370,21 @@ sampled as center + uniform jitter of radius `BootstrapConfig.jitter_params`;
 
 Returns BootstrapResult containing raw BSA parameters. Use `extract_physical_params()`
 to convert to physical quantities (Uc/Tc, ν, η).
+
+!!! warning "Deprecated"
+    Each draw perturbs every point independently (`y ± σ_y`, `x ± σ_x`) and refits one
+    window, so the R–m² covariance and the window-to-window covariance are lost and the
+    global RNG makes draws depend on thread scheduling. Use [`window_joint_bootstrap`](@ref BSAHelper.WindowJoint.window_joint_bootstrap)
+    (one correlated resample per replicate, shared by all windows) with
+    [`reconstruct_collapse`](@ref BSAHelper.WindowJoint.reconstruct_collapse) instead.
 """
 function bootstrap_bsa_analysis(problem::BSAProblem,
                                 cfg::BootstrapConfig,
                                 bsa_cfg::BSACore.BSAConfig,
                                 start_centers)
+    Base.depwarn("`bootstrap_bsa_analysis` is deprecated: it perturbs each point independently and " *
+                 "refits one window per draw. Use `window_joint_bootstrap` with `reconstruct_collapse`.",
+                 :bootstrap_bsa_analysis; force = true)
     # Check the relative error for each bootstrap sample
     rel_err = Float64(cfg.y_sample_relative_error)
     if !isfinite(rel_err) || rel_err < 0
@@ -614,6 +624,58 @@ function save_bootstrap_summary(problem::BSAProblem, config::BootstrapConfig,
 end
 
 """
+    evaluate_at_means(L, x, y, dy, result, bsa_cfg; base_params=nothing, temp_dir=nothing)
+        -> (metadata, data_sections) or nothing
+
+Evaluate the collapse model on `(L, x, y ± dy)` with every fitting parameter fixed at the
+bootstrap means of `result` (no optimisation, no MC), and overwrite the parameters in
+`metadata` with the bootstrap mean ± std. With `base_params` (the start of the original
+fit), `metadata["fit_n_freeparams"]` records that fit's number of free parameters, so
+reduced χ² divides by its degrees of freedom. `metadata["chi2"]` is the model's own y-only χ².
+"""
+function evaluate_at_means(L_vals, x_vals, y_vals, y_err, result::BootstrapResult,
+                           bsa_cfg::BSACore.BSAConfig; base_params=nothing, temp_dir=nothing)
+    param_means = result.param_means
+    recon_params = BSACore.BSAParameters(
+        Tc_init = param_means["Tc"],
+        Tc_fixed = true,
+        c1_init = param_means["c1"],
+        c1_fixed = true,
+        c2_init = get(param_means, "c2", 0.1),
+        c2_fixed = haskey(param_means, "c2"),
+        c3_init = get(param_means, "c3", 0.5),
+        c3_fixed = haskey(param_means, "c3"),
+        theta0_init = get(param_means, "theta0", 1.0),
+        theta1_init = get(param_means, "theta1", 1.0),
+        theta2_init = get(param_means, "theta2", 1.0),
+        theta3_init = get(param_means, "theta3", 1.0),
+        theta4_init = get(param_means, "theta4", 1.0),
+        theta_fixed = true
+    )
+    # `temp_dir` is only used by backend=:cli for its scratch files.
+    recon_cfg = BSACore.BSAConfig(; (f => getfield(bsa_cfg, f) for f in fieldnames(BSACore.BSAConfig))...,
+                                  use_mc = false)
+    recon = BSACore.run_bsa_fit(recon_cfg, recon_params, Int.(L_vals), Float64.(x_vals), Float64.(y_vals),
+                                Float64.(y_err); workdir=temp_dir)
+    recon === nothing && return nothing
+    metadata, data_sections = recon
+    if base_params !== nothing
+        # Degrees of freedom of the original fit (the reconstruction run
+        # itself has every parameter fixed and reports n_freeparams = 0).
+        metadata["fit_n_freeparams"] = BSACore.count_free_params(
+            bsa_cfg, BSACore.ensure_parameters(base_params))
+    end
+    # Overwrite fitted parameters with Bootstrap mean ± std, mapping parameter names
+    # ("Tc", "c1", …) to the p[i] keys of the BSA output layout.
+    param_to_pidx = BSACore.get_param_to_pidx_mapping(get(metadata, "form", 0))
+    for (param_name, mean_val) in param_means
+        haskey(param_to_pidx, param_name) || continue
+        metadata[param_to_pidx[param_name]] = (mean_val, get(result.param_stds, param_name, 0.0))
+    end
+    return metadata, data_sections
+end
+
+"""
     prepare_bootstrap_plot_data(problem, result, bsa_cfg; temp_dir=nothing,
                                 critical_param_name="Uc", eta_type=:none)
 
@@ -654,6 +716,9 @@ This function:
 Tuple of `(metadata, data_sections, phys_fmt)` where:
 - `metadata::Dict`: Contains **Bootstrap errors** for parameters (Tc, c1, c2, ...) and
   the σ_X-aware χ² in `metadata["chi2_eff"]` (used by `add_chi2_text!` for plot titles).
+  This χ² ignores σ_XY, except for `eta_type = :eta_phi`, where it uses the approximate
+  m²–R covariance `σ_XY = Y(1−X)(σ_Y/Y)²`. For the paper's χ²_red, with σ_X, σ_Y and σ_XY
+  propagated from the primitive covariance, use [`reconstruct_collapse`](@ref BSAHelper.WindowJoint.reconstruct_collapse).
   `metadata["chi2"]` keeps the BSA y-only raw value for backward compatibility with
   pipelines that already record it.
 - `data_sections::Vector{Matrix{Float64}}`:
@@ -676,75 +741,26 @@ function prepare_bootstrap_plot_data(
     eta_type::Symbol=:none,
     base_params=nothing
 )
-    # Step 1: Extract bootstrap mean parameters (unambiguous: Tc, c1, c2, c3)
-    param_means = result.param_means
-    
-    # Step 2: Build BSAParameters with all fitting params fixed to bootstrap means
-    recon_params = BSACore.BSAParameters(
-        Tc_init = param_means["Tc"],
-        Tc_fixed = true,
-        c1_init = param_means["c1"],
-        c1_fixed = true,
-        c2_init = get(param_means, "c2", 0.1),
-        c2_fixed = haskey(param_means, "c2"),
-        c3_init = get(param_means, "c3", 0.5),
-        c3_fixed = haskey(param_means, "c3"),
-        theta0_init = get(param_means, "theta0", 1.0),
-        theta1_init = get(param_means, "theta1", 1.0),
-        theta2_init = get(param_means, "theta2", 1.0),
-        theta3_init = get(param_means, "theta3", 1.0),
-        theta4_init = get(param_means, "theta4", 1.0),
-        theta_fixed = true
-    )
-    
     # Step 3: Prepare data file (filter and transform)
     data = filter_problem_data(problem)
     if isempty(data)
         @error "No data points available after filtering"
         return (Dict(), Vector{Matrix{Float64}}(), Dict{String,NamedTuple}())
     end
-    
-    L_vals = Int.(data.L)
+    param_means = result.param_means
     x_vals = Float64.(data[:, problem.x_col])
-    y_vals = Float64.(data[:, problem.y_col])
-    y_err = Float64.(data[:, problem.y_err_col])
 
-    # Step 4: Evaluate the model at the bootstrap means (all parameters fixed, no MC);
-    # `temp_dir` is only used by backend=:cli for its scratch files.
-    recon_cfg = BSACore.BSAConfig(; (f => getfield(bsa_cfg, f) for f in fieldnames(BSACore.BSAConfig))...,
-                                  use_mc = false)
-    recon = BSACore.run_bsa_fit(recon_cfg, recon_params, L_vals, x_vals, y_vals, y_err; workdir=temp_dir)
+    # Steps 1, 2, 4, 5: evaluate the model at the bootstrap means and inject the bootstrap errors
+    recon = evaluate_at_means(Int.(data.L), x_vals, Float64.(data[:, problem.y_col]),
+                              Float64.(data[:, problem.y_err_col]), result, bsa_cfg;
+                              base_params=base_params, temp_dir=temp_dir)
     if recon === nothing
         @warn "Failed to reconstruct scaling function"
         return (Dict(), Vector{Matrix{Float64}}(), Dict{String,NamedTuple}())
     end
-
-    # Step 5: Parse output and inject Bootstrap errors into metadata
     metadata, data_sections = recon
-    if base_params !== nothing
-        # Degrees of freedom of the original fit (the reconstruction run
-        # itself has every parameter fixed and reports n_freeparams = 0).
-        metadata["fit_n_freeparams"] = BSACore.count_free_params(
-            bsa_cfg, BSACore.ensure_parameters(base_params))
-    end
-    
-    # Overwrite fitted parameters with Bootstrap mean ± std (key operation!)
-    # This allows reusing plot_bsa_data_collapse with Bootstrap errors
-    # 
-    # CRITICAL: metadata uses "p0", "p1", "p2", ... as keys (from BSA output format)
-    # We need to map param names ("Tc", "c1", "c2", ...) to correct p[i] indices
     scaling_form = get(metadata, "form", 0)
-    param_to_pidx = BSACore.get_param_to_pidx_mapping(scaling_form)
-    
-    # Inject Bootstrap statistics into metadata using correct p[i] keys
-    for (param_name, mean_val) in result.param_means
-        std_val = get(result.param_stds, param_name, 0.0)
-        if haskey(param_to_pidx, param_name)
-            pidx_key = param_to_pidx[param_name]
-            metadata[pidx_key] = (mean_val, std_val)  # Tuple format, same as parse_bsa_output
-        end
-    end
-    
+
     # Step 6: Inject X errors to data_sections if available (BSA doesn't handle X errors, so we add them manually)
     if problem.x_err_col !== nothing && !isempty(data_sections)
         # Extract X errors from original problem data for each point in scaled_data
