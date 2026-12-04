@@ -700,27 +700,20 @@ This function:
 - `bsa_cfg`: BSAConfig for BSA settings (including xscale for plotting range)
 - `temp_dir`: Scratch directory for `backend=:cli` (a fresh temporary directory if nothing)
 - `critical_param_name`: Physical name for critical point (default: "Uc")
-- `eta_type`: Interpretation of c2 (:none, :eta_psi, :eta_phi). Also drives χ² routing in
-  Step 6b: `:eta_phi` folds the m²-R C(0)-covariance (`m2R_covariance`) into σ²_eff
-  because R and Y share the same normalization; everything else uses plain
-  `chi2_interp` with σ_X propagation. **Invariant**: callers that pass `eta_type=:eta_phi`
-  must build a `BSAProblem` where x_col is a correlation ratio and y_col is the
-  corresponding C(0)-shared structure factor — otherwise the σ_xy term is meaningless.
+- `eta_type`: Interpretation of c2 (:none, :eta_psi, :eta_phi), used for `phys_fmt`
 - `base_params`: the `BSAParameters` (or NamedTuple) used for the original bootstrap
   fit. When given, the number of free parameters of that fit is injected into
-  `metadata["fit_n_freeparams"]` so that `chi2red_interp` divides by the correct
+  `metadata["fit_n_freeparams"]` so that `effective_chi2red` divides by the correct
   degrees of freedom (the reconstruction run itself has all parameters fixed and
   reports `n_freeparams = 0`). When omitted, reduced-χ² falls back to χ²/N.
 
 # Returns
 Tuple of `(metadata, data_sections, phys_fmt)` where:
-- `metadata::Dict`: Contains **Bootstrap errors** for parameters (Tc, c1, c2, ...) and
-  the σ_X-aware χ² in `metadata["chi2_eff"]` (used by `add_chi2_text!` for plot titles).
-  This χ² ignores σ_XY, except for `eta_type = :eta_phi`, where it uses the approximate
-  m²–R covariance `σ_XY = Y(1−X)(σ_Y/Y)²`. For the paper's χ²_red, with σ_X, σ_Y and σ_XY
-  propagated from the primitive covariance, use [`reconstruct_collapse`](@ref BSAHelper.WindowJoint.reconstruct_collapse).
-  `metadata["chi2"]` keeps the BSA y-only raw value for backward compatibility with
-  pipelines that already record it.
+- `metadata::Dict`: Contains **Bootstrap errors** for parameters (Tc, c1, c2, ...);
+  `metadata["chi2"]` is the model's y-only χ² of the reconstruction. No σ_X-aware χ² is
+  written here: compute one with [`effective_chi2`](@ref BSAHelper.BSACore.effective_chi2),
+  or, for the paper's χ²_red with σ_X, σ_Y and σ_XY propagated from the primitive
+  covariance, use [`reconstruct_collapse`](@ref BSAHelper.WindowJoint.reconstruct_collapse).
 - `data_sections::Vector{Matrix{Float64}}`:
   - `[1]`: Scaled data points (with an appended xerr column when `x_err_col` is set)
   - `[2]`: Scaling function [X, mu, sigma]
@@ -788,36 +781,6 @@ function prepare_bootstrap_plot_data(
         
         # Append X errors as the last column of scaled_data
         data_sections[1] = hcat(scaled_data, x_errors)
-    end
-
-    # Step 6b: Inject σ_X-aware χ² into metadata so plot titles and CSV pipelines
-    # read a single, on-disk, "fit-correct" number instead of BSA's y-only raw χ².
-    #   * eta_type == :eta_phi  → m²-R fit: R and Y share C(0); `m2R_covariance`
-    #     supplies the σ_xy = Y · (1-X) · (σ_Y/Y)² term folded into σ²_eff.
-    #   * otherwise             → just σ_X propagation via chi2_interp (xerr column).
-    # The original BSA raw value remains under metadata["chi2"]; chi2_eff is additive.
-    # Gate on xerr column presence so we don't overwrite chi2_eff with a value
-    # numerically equal to raw chi2 when σ_X propagation has nothing to do.
-    # Form-1 additionally requires the named point-prediction section that
-    # new_bfss-rs always emits; old form-1 files without it fall back
-    # to BSA's raw chi2.
-    has_predictions = BSACore.has_point_predictions(metadata)
-    if !isempty(data_sections) &&
-       size(data_sections[1], 2) == (scaling_form == 1 ? 9 : 8) &&
-       (scaling_form == 0 || has_predictions) &&
-       haskey(metadata, "n_points") && haskey(metadata, "n_freeparams")
-        try
-            if eta_type == :eta_phi
-                sigma_xy = m2R_covariance(data_sections)
-                metadata["sigma_xy"] = sigma_xy
-                metadata["chi2_eff"] = BSACore.chi2_interp(
-                    metadata, data_sections; sigma_xy=sigma_xy)
-            else
-                metadata["chi2_eff"] = BSACore.chi2_interp(metadata, data_sections)
-            end
-        catch err
-            @warn "Step 6b: chi2_eff injection failed; collapse title will fall back to BSA raw chi2" err
-        end
     end
 
     # Step 7: Generate formatted physical quantities with proper significant digits
@@ -906,7 +869,7 @@ function chi2red_m2R(metadata::Dict{String,Any},
     end
 
     sigma_xy = m2R_covariance(data_sections)
-    return BSACore.chi2red_interp(metadata, data_sections; sigma_xy=sigma_xy)
+    return BSACore.effective_chi2red(metadata, data_sections; sigma_xy=sigma_xy)
 end
 
 function m2R_covariance(data_sections::Vector{<:AbstractMatrix})

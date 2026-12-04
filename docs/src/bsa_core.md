@@ -228,7 +228,7 @@ BSA 输入文件必须遵循以下结构：
 - `x, y, dy` 为原始输入值；form-1 的 `X2 = L^{-c3}` 是修正变量。
 - 区段 5 要求后端来自 [github.com/wangfh5/BSA](https://github.com/wangfh5/BSA) 项目（`new_bfss-rs` 对两种 form 都总是输出，带 `# Dataset :` / `# Section :` / `# Columns :` 头）；上游原版 C++ BSA 不输出该区段。读取时用 `get_point_predictions(metadata, data_sections)` 按名获取，不要依赖固定的第五区段位置。`has_point_predictions(metadata)` 可用来探测该区段是否存在。
 
-下游如何加工与使用这些区段：bootstrap 在[重建绘图数据](@ref reconstruct_plot_data)时给区段 1 追加 xerr 列并注入 σ_X-aware `chi2_eff`；绘图模块用区段 1、2 画数据塌缩图，form-1 还可切换到 [correction-subtracted 视图](@ref form1_views)。
+下游如何加工与使用这些区段：bootstrap 在[重建绘图数据](@ref reconstruct_plot_data)时给区段 1 追加 xerr 列；绘图模块用区段 1、2 画数据塌缩图，form-1 还可切换到 [correction-subtracted 视图](@ref form1_views)。
 
 ### 模块职责分离
 

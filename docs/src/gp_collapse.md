@@ -55,7 +55,7 @@ prepare_bootstrap_plot_data(problem, result, cfg; base_params)      # 直接用�
 
 - `backend = :cli`（默认）保持原有行为；`use_mc = true`（HMC 参数误差）只能走 `:cli`，`:julia` 下会报错提示。
 - `run_bsa_analysis` 文件接口同样遵从 `backend`：`:julia` 读取输入文件、内存求解并写出可被 `parse_bsa_output` 读回的 `.op` 文件。
-- `collapse_bsa_output(fit; dataset, xscale)` 把任意 `CollapseFit` 转为 `(metadata, data_sections)`，`chi2_interp`、`chi2red_interp`、`chi2red_m2R` 与绘图扩展可直接使用。
+- `collapse_bsa_output(fit; dataset, xscale)` 把任意 `CollapseFit` 转为 `(metadata, data_sections)`，`effective_chi2`、`effective_chi2red`、`chi2red_m2R` 与绘图扩展可直接使用。
 
 ## 优化器
 

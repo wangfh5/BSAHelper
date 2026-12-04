@@ -551,7 +551,7 @@ function reconstruct_collapse(run::WindowJointRun, fit::Symbol, w::Integer, spec
         metadata["sigma_xy"] = sigma_xy
     end
 
-    chi2 = BSACore.chi2_interp(metadata, sections; sigma_xy)
+    chi2 = BSACore.effective_chi2(metadata, sections; sigma_xy)
     n_points = metadata["n_points"]
     n_free = metadata["fit_n_freeparams"]
     dof = n_points - n_free

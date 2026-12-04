@@ -443,7 +443,7 @@ end
 
 Render the χ²_red text box. Uses, in order: `metadata["chi2red_eff"]` (the paper's χ²_red
 written by `reconstruct_collapse`), `metadata["chi2_eff"]` divided by the fit's degrees of
-freedom (σ_X-aware χ² from `prepare_bootstrap_plot_data`), or, for older files, the model's
+freedom (a σ_X-aware χ² set by the caller, e.g. from `effective_chi2`), or, for older files, the model's
 y-only χ² (`metadata["chi2"]`), which is then labelled "y-only".
 """
 function add_chi2_text!(ax, metadata::Dict)

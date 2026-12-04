@@ -1,7 +1,7 @@
 # 模块二：`bsa_bootstrap.jl`
 
 !!! warning "弃用"
-    单观测量 `bootstrap_bsa_analysis` 已弃用（各点独立 y±σ 扰动、每次只拟合一个窗口、全局 RNG）。请改用 window-joint bootstrap：`window_joint_bootstrap` + `reconstruct_collapse`（见 window_joint 一页）。`prepare_bootstrap_plot_data` 的 `chi2_eff` 不含同点 σ_XY（m²–R 除外，且为近似式），论文规范的 χ²_red 由 `reconstruct_collapse` 给出。
+    单观测量 `bootstrap_bsa_analysis` 已弃用（各点独立 y±σ 扰动、每次只拟合一个窗口、全局 RNG）。请改用 window-joint bootstrap：`window_joint_bootstrap` + `reconstruct_collapse`（见 window_joint 一页）。`prepare_bootstrap_plot_data` 只重建绘图数据、不计算 σ_X-aware χ²，论文规范的 χ²_red 由 `reconstruct_collapse` 给出。
 
 ## Bootstrap FSS 分析流程
 
@@ -52,10 +52,10 @@ physical_params: {"Uc", "nu", "eta_psi", ...}  ← 物理量（带 bootstrap 误
 
 ### [重建绘图数据（`prepare_bootstrap_plot_data`）](@id reconstruct_plot_data)
 
-Bootstrap 完成后，用均值参数将全部参数固定、以 `use_mc=false` 重跑一次 BSA 来重建 `data_sections`，并把 metadata 中的参数覆盖为 bootstrap 均值 ± 标准差，供绘图直接使用。此阶段对标度后数据区段做两处 BSA 本身不提供的补充：
+Bootstrap 完成后，用均值参数将全部参数固定、以 `use_mc=false` 重跑一次 BSA 来重建 `data_sections`，并把 metadata 中的参数覆盖为 bootstrap 均值 ± 标准差，供绘图直接使用。此阶段对标度后数据区段做一处 BSA 本身不提供的补充：
 
 - 若 `BSAProblem` 设了 `x_err_col`，逐点匹配原始数据后给区段 1 追加一列 xerr（原始 X 误差乘以 `L^c1` 变换到标度坐标）：form-0 由 7 列变 8 列，form-1 由 8 列变 9 列。绘图模块据此绘制[双向误差棒](@ref plotting_data_flow)。
-- 有 xerr 列时注入 σ_X-aware 的 `metadata["chi2_eff"]`（m²-R 拟合经 `m2R_covariance` 把 `Cov(X,Y)` 折入有效方差）；BSA 原始的 y-only χ² 仍保留在 `metadata["chi2"]`。χ² 重算使用 `point_predictions` 区段的逐点原生预测与解析导数；输出缺该区段时，form-0 回退到标度函数网格的插值加数值导数，form-1 回退使用原始 χ²。
+- 不计算 σ_X-aware χ²：`metadata["chi2"]` 是模型的 y-only χ²，绘图标题因此标注 “y only”。需要时对返回的区段调用 `effective_chi2` / `effective_chi2red`（m²-R 拟合用 `chi2red_m2R`，经 `m2R_covariance` 把近似 `Cov(X,Y)` 折入有效方差）；论文规范的 χ²_red 用 `reconstruct_collapse`。
 
 ---
 
