@@ -130,7 +130,7 @@ using Test
             predictions = get_point_predictions(metadata, data_sections)
             @test predictions.row == [0.0, 1.0]
             @test predictions.correction ≈ predictions.mu_full - predictions.mu_zero
-            @test chi2_interp(metadata, data_sections) ≈
+            @test effective_chi2(metadata, data_sections) ≈
                   sum(((predictions.Y - predictions.mu_full) ./ predictions.E) .^ 2)
 
             data_sections[1] = hcat(data_sections[1], [0.03, 0.04])
@@ -139,8 +139,11 @@ using Test
                 (predictions.dmu_full_dX1 .* data_sections[1][:, end]) .^ 2 .-
                 2 .* predictions.dmu_full_dX1 .* sigma_xy
             expected = sum((predictions.Y - predictions.mu_full) .^ 2 ./ expected_variance)
-            @test chi2_interp(metadata, data_sections; sigma_xy=sigma_xy) ≈ expected
-            @test chi2red_interp(metadata, data_sections; sigma_xy=sigma_xy) ≈ expected
+            @test effective_chi2(metadata, data_sections; sigma_xy=sigma_xy) ≈ expected
+            @test effective_chi2red(metadata, data_sections; sigma_xy=sigma_xy) ≈ expected
+            # deprecated aliases
+            @test chi2_interp(metadata, data_sections; sigma_xy=sigma_xy) == effective_chi2(metadata, data_sections; sigma_xy=sigma_xy)
+            @test chi2red_interp(metadata, data_sections; sigma_xy=sigma_xy) == effective_chi2red(metadata, data_sections; sigma_xy=sigma_xy)
         finally
             isfile(path) && rm(path; force=true)
         end
@@ -179,9 +182,9 @@ using Test
             @test predictions.mu == [0.95, 1.90]
             # χ² uses the native per-point predictions (mu), not the
             # interpolated grid values ([0.9, 1.8])
-            @test chi2_interp(metadata, data_sections) ≈
+            @test effective_chi2(metadata, data_sections) ≈
                   sum(((predictions.Y - predictions.mu) ./ predictions.E) .^ 2)
-            @test chi2_interp(metadata, data_sections) ≉ 2.0
+            @test effective_chi2(metadata, data_sections) ≉ 2.0
 
             data_sections[1] = hcat(data_sections[1], [0.03, 0.04])
             sigma_xy = [0.0002, -0.0001]
@@ -189,8 +192,8 @@ using Test
                 (predictions.dmu_dX1 .* data_sections[1][:, end]) .^ 2 .-
                 2 .* predictions.dmu_dX1 .* sigma_xy
             expected = sum((predictions.Y - predictions.mu) .^ 2 ./ expected_variance)
-            @test chi2_interp(metadata, data_sections; sigma_xy=sigma_xy) ≈ expected
-            @test chi2red_interp(metadata, data_sections; sigma_xy=sigma_xy) ≈ expected
+            @test effective_chi2(metadata, data_sections; sigma_xy=sigma_xy) ≈ expected
+            @test effective_chi2red(metadata, data_sections; sigma_xy=sigma_xy) ≈ expected
         finally
             isfile(path) && rm(path; force=true)
         end
@@ -203,7 +206,7 @@ using Test
         try
             metadata, data_sections = parse_bsa_output(path)
             @test !has_point_predictions(metadata)
-            @test chi2_interp(metadata, data_sections) ≈ 2.0
+            @test effective_chi2(metadata, data_sections) ≈ 2.0
         finally
             isfile(path) && rm(path; force=true)
         end

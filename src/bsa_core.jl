@@ -11,7 +11,7 @@ export run_bsa_fit, fit_bsa_collapse, bsa_collapse_start, collapse_bsa_output
 export write_bsa_input, read_bsa_input, write_bsa_output
 export ensure_parameters, update_parameters, get_param_to_pidx_mapping
 export parse_bsa_output, get_point_predictions, has_point_predictions, extract_parameter_dict, extract_physical_params, print_summary
-export chi2_interp, chi2red_interp
+export effective_chi2, effective_chi2red, chi2_interp, chi2red_interp
 
 ## -------------------------------------------------------------------------- ##
 ##                    Basic Structs defining a BSA calling                    ##
@@ -517,11 +517,14 @@ _chi2_effective_variance(Y, E, mu, dmu, xerr, sigma_xy_vec) =
     sum((Y .- mu) .^ 2 ./ _effective_variance(E, dmu, xerr, sigma_xy_vec))
 
 """
-    chi2_interp(metadata, data_sections; sigma_xy=nothing) -> Float64
+    effective_chi2(metadata, data_sections; sigma_xy=nothing) -> Float64
 
-Recompute χ² from the scaled data and the fitted model:
+Recompute the effective-variance χ² of a collapse from the scaled data and the fitted model:
 
-    χ² = Σᵢ ((Yᵢ - F(Xᵢ)) / Eᵢ)²
+    χ² = Σᵢ (Yᵢ - F(Xᵢ))² / σ²_eff,ᵢ,   σ²_eff = σ_Y² + F′² σ_X² - 2 F′ σ_XY
+
+which reduces to Σᵢ ((Yᵢ - F(Xᵢ)) / Eᵢ)² without an xerr column. Formerly `chi2_interp`
+(deprecated alias).
 
 When the output carries a `point_predictions` section, the native per-point
 model values and analytic derivatives from that section are used. Otherwise
@@ -542,9 +545,9 @@ linear extrapolation).
   used only when `xerr` is present. When provided, the effective variance becomes:
   `σ_eff^2 = σ_y^2 + (df/dx)^2 σ_x^2 - 2 (df/dx) σ_xy`.
 """
-function chi2_interp(metadata::Dict{String,Any},
-                     data_sections::Vector{<:AbstractMatrix};
-                     sigma_xy::Union{AbstractVector,Nothing}=nothing)
+function effective_chi2(metadata::Dict{String,Any},
+                        data_sections::Vector{<:AbstractMatrix};
+                        sigma_xy::Union{AbstractVector,Nothing}=nothing)
     length(data_sections) >= 2 || throw(ArgumentError("data_sections must contain at least 2 sections: scaled_data and scaling_func"))
 
     form = get(metadata, "form", 0)
@@ -674,9 +677,9 @@ function _chi2_from_grid_interpolation(scaled_data::AbstractMatrix,
 end
 
 """
-    chi2red_interp(metadata, data_sections; sigma_xy=nothing) -> Float64
+    effective_chi2red(metadata, data_sections; sigma_xy=nothing) -> Float64
 
-Compute the reduced χ² using `chi2_interp`:
+Compute the reduced χ² using `effective_chi2` (formerly `chi2red_interp`, deprecated alias):
 
     χ²_red = χ² / (n_points - n_freeparams)
 
@@ -685,15 +688,19 @@ The degrees of freedom prefer `metadata["fit_n_freeparams"]` (injected by
 `prepare_bootstrap_plot_data` for parameter-fixed reconstruction runs, whose own
 `n_freeparams` is 0); otherwise `metadata["n_freeparams"]`, defaulting to 0.
 """
-function chi2red_interp(metadata::Dict{String,Any},
-                        data_sections::Vector{<:AbstractMatrix};
-                        sigma_xy::Union{AbstractVector,Nothing}=nothing)
+function effective_chi2red(metadata::Dict{String,Any},
+                           data_sections::Vector{<:AbstractMatrix};
+                           sigma_xy::Union{AbstractVector,Nothing}=nothing)
     n_points = get(metadata, "n_points", size(data_sections[1], 1))
     n_freeparams = get(metadata, "fit_n_freeparams", get(metadata, "n_freeparams", 0))
     dof = n_points - n_freeparams
     dof > 0 || throw(ArgumentError("Invalid degrees of freedom: n_points=$n_points, n_freeparams=$n_freeparams"))
-    return chi2_interp(metadata, data_sections; sigma_xy=sigma_xy) / dof
+    return effective_chi2(metadata, data_sections; sigma_xy=sigma_xy) / dof
 end
+
+# Old names, kept as deprecated aliases.
+Base.@deprecate chi2_interp effective_chi2 false
+Base.@deprecate chi2red_interp effective_chi2red false
 
 """
     extract_parameter_dict(metadata)

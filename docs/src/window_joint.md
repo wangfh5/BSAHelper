@@ -74,4 +74,4 @@ $$\chi^2_{\rm red} = \frac{1}{N_{\rm data} - N_{\rm free}} \sum_i \frac{(Y_i - F
 - 返回的 `metadata` 中，`"chi2red_eff"` / `"chi2_eff"` 是上式的 χ²_red / χ²，`"sigma_xy"` 是缩放后的 σ_XY；模型自身的 y-only χ² 只以 `"chi2_y_only"` 保存（不再叫 `"chi2"`）。标准图（`plot_bsa_data_collapse`）的 χ²_red 文本框和残差面板都用这一套 σ_eff。
 - `save_reconstruction(path, rec; provenance)` 按绘图脚本读取的键（`bootstrap_result`、`plot_metadata`、`plot_data_sections`、`phys_fmt`、`fss_provenance`）写 JLD2，`fss_provenance` 同时记录 `chi2red` 与 `chi2red_y_only`。文件里只存普通容器（Dict、向量、字符串、数值），不序列化 BSAHelper 类型；`load_reconstruction(path)` 读回并还原 `BootstrapResult` 与 `phys_fmt`。
 
-与旧接口的区别：`prepare_bootstrap_plot_data` 的 `chi2_eff` 不含 σ_XY（仅 m²–R 用近似 `σ_XY = Y(1−X)(σ_Y/Y)²`）；单观测量 `bootstrap_bsa_analysis` 已弃用。
+与旧接口的区别：`prepare_bootstrap_plot_data` 不写 `chi2_eff`，其 metadata 只带模型的 y-only `"chi2"`；单观测量 `bootstrap_bsa_analysis` 已弃用。

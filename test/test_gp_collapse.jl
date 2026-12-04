@@ -222,7 +222,7 @@ end
         @test meta["form"] == 0 && meta["n_points"] == length(M)
         @test meta["n_freeparams"] == 2 + 4                # shared Tc, c1 + local c2, θ0..θ2
         @test has_point_predictions(meta)
-        @test chi2_interp(meta, sec) ≈ meta["chi2"] rtol = 1e-10
+        @test effective_chi2(meta, sec) ≈ meta["chi2"] rtol = 1e-10
         @test extract_parameter_dict(meta)["c2"][1] == fit.params[7]
         path, io = mktemp()
         close(io)
@@ -277,6 +277,7 @@ end
 
         meta, sec, phys = prepare_bootstrap_plot_data(pR, res, JULIA_CFG0; base_params = centerR)
         @test meta["fit_n_freeparams"] == 5 && meta["n_freeparams"] == 0
+        @test !haskey(meta, "chi2_eff") && haskey(meta, "chi2")
         @test haskey(phys, "Uc") && meta["p0"] == (res.param_means["Tc"], res.param_stds["Tc"])
     end
 end
@@ -330,7 +331,7 @@ end
                     @test maximum(abs.(sj[k] .- sr[k]) ./ max.(1e-12, abs.(sr[k]))) < 1e-9
                 end
                 @test get_point_predictions(mj, sj) |> keys == get_point_predictions(mr, sr) |> keys
-                @test chi2_interp(mj, sj) ≈ chi2_interp(mr, sr) rtol = 1e-10
+                @test effective_chi2(mj, sj) ≈ effective_chi2(mr, sr) rtol = 1e-10
             finally
                 rm(dir; recursive = true, force = true)
             end
