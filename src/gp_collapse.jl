@@ -347,7 +347,7 @@ function dataset_nll_grad(c::NormalizedDataset, lp::AbstractVector{Float64},
     alpha = F \ y
     logdet_half = 0.0
     @inbounds for i in 1:n
-        logdet_half += log(F.L[i, i])
+        logdet_half += log(F.factors[i, i])  # diagonal of either triangle; F.L would copy
     end
     nll = 0.5 * dot(y, alpha) + logdet_half + 0.5 * n * log(2π)
     need_grad || return (nll, zeros(9))
