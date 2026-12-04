@@ -486,7 +486,8 @@ function check_bounds(bounds::NamedTuple)
     for (k, b) in pairs(bounds)
         k in BOUNDABLE || throw(ArgumentError("bounds may only constrain $(BOUNDABLE), got :$k"))
         b === nothing && continue
-        (length(b) == 2 && b[1] < b[2]) || throw(ArgumentError("bounds.$k must be (lo, hi) with lo < hi"))
+        (length(b) == 2 && b[1] < b[2] && (isfinite(b[1]) || isfinite(b[2]))) ||
+            throw(ArgumentError("bounds.$k must be (lo, hi) with lo < hi, at most one of them infinite"))
     end
     return bounds
 end
@@ -496,6 +497,26 @@ bound_for(bounds::NamedTuple, idx::Int) =
     idx <= 3 ? (b = get(bounds, BOUNDABLE[idx], nothing); b === nothing ? nothing : (Float64(b[1]), Float64(b[2]))) : nothing
 
 sigmoid(z) = inv(1.0 + exp(-clamp(z, -35.0, 35.0)))
+
+# Bounded parameter p ↔ optimiser coordinate z: logistic for (lo, hi), exponential for
+# the one-sided (lo, Inf) (p = lo + exp(z)) and (-Inf, hi) (p = hi - exp(z)).
+function bounded_value(b, z)
+    isfinite(b[2]) || return b[1] + exp(z)
+    isfinite(b[1]) || return b[2] - exp(z)
+    return b[1] + (b[2] - b[1]) * sigmoid(z)
+end
+function bounded_chain(b, z, g)   # g · dp/dz
+    isfinite(b[2]) || return g * exp(z)
+    isfinite(b[1]) || return -g * exp(z)
+    s = sigmoid(z)
+    return g * (b[2] - b[1]) * s * (1.0 - s)
+end
+function bounded_coord(b, p)    # inverse of bounded_value (start clamped inside the bounds)
+    isfinite(b[2]) || return log(max(p - b[1], 1e-6))
+    isfinite(b[1]) || return log(max(b[2] - p, 1e-6))
+    s = clamp((p - b[1]) / (b[2] - b[1]), 1e-6, 1.0 - 1e-6)
+    return log(s / (1.0 - s))
+end
 
 # BFGS step policies tried by `fit_collapse` from the same start (see its docstring).
 # `radius`: step bound in optimiser coordinates, ramping from `radius_init` to `radius_max`.
@@ -568,7 +589,8 @@ the higher likelihood is returned (the reported `iterations` count both runs):
   steps across the hyper-parameters find the better mode more often in high-dimensional joint collapses.
 
 `bounds` optionally constrains the shared parameters through a smooth logistic
-map, e.g. `(Tc = (2.5, 4.5), c1 = (0.1, 4.0), c3 = (0.05, 12.0))`; unbounded by
+map, e.g. `(Tc = (2.5, 4.5), c1 = (0.1, 4.0), c3 = (0.05, 12.0))`; one side may be
+infinite, e.g. `c3 = (0.0, Inf)` (exponential map `c3 = lo + exp(z)`); unbounded by
 default. `g_tol` applies to the max-norm gradient in the optimiser coordinates.
 
 Thread-safe and deterministic: no global state, no files, no RNG.
@@ -611,7 +633,7 @@ function bfgs_run(caches, correction, p_init, free_idx, bounds, policy, max_iter
         p = copy(p_init)
         for (j, idx) in enumerate(free_idx)
             b = bound_for(bounds, idx)
-            p[idx] = b === nothing ? unit[j] * u[j] : b[1] + (b[2] - b[1]) * sigmoid(u[j])
+            p[idx] = b === nothing ? unit[j] * u[j] : bounded_value(b, u[j])
         end
         return p
     end
@@ -619,12 +641,7 @@ function bfgs_run(caches, correction, p_init, free_idx, bounds, policy, max_iter
         u = Vector{Float64}(undef, length(free_idx))
         for (j, idx) in enumerate(free_idx)
             b = bound_for(bounds, idx)
-            if b === nothing
-                u[j] = p[idx] / unit[j]
-            else
-                s = clamp((p[idx] - b[1]) / (b[2] - b[1]), 1e-6, 1.0 - 1e-6)
-                u[j] = log(s / (1.0 - s))
-            end
+            u[j] = b === nothing ? p[idx] / unit[j] : bounded_coord(b, p[idx])
         end
         return u
     end
@@ -636,12 +653,7 @@ function bfgs_run(caches, correction, p_init, free_idx, bounds, policy, max_iter
         g_u = Vector{Float64}(undef, length(free_idx))
         for (j, idx) in enumerate(free_idx)
             b = bound_for(bounds, idx)
-            if b === nothing
-                g_u[j] = g_p[idx] * unit[j]
-            else
-                s = sigmoid(u[j])
-                g_u[j] = g_p[idx] * (b[2] - b[1]) * s * (1.0 - s)
-            end
+            g_u[j] = b === nothing ? g_p[idx] * unit[j] : bounded_chain(b, u[j], g_p[idx])
         end
         return (nll, g_u)
     end
