@@ -138,6 +138,32 @@ end
         @test fit.params[1] > 3.73
         @test_throws ArgumentError fit_collapse([R], st; bounds = (c2 = (0.0, 1.0),))
         @test_throws ArgumentError fit_collapse([R], st; bounds = (Tc = (4.0, 3.0),))
+        @test_throws ArgumentError fit_collapse([R], st; bounds = (Tc = (-Inf, Inf),))
+    end
+
+    @testset "one-sided bounds: exponential map and chain rule" begin
+        G = GPCollapse
+        for b in ((0.0, Inf), (-Inf, 2.0), (0.05, 12.0)), z in (-2.0, 0.3, 1.5)
+            h = 1e-6
+            @test G.bounded_chain(b, z, 1.0) ≈ (G.bounded_value(b, z + h) - G.bounded_value(b, z - h)) / 2h rtol = 1e-7
+            @test G.bounded_coord(b, G.bounded_value(b, z)) ≈ z rtol = 1e-10
+        end
+        @test G.bounded_value((0.0, Inf), 0.7) == exp(0.7)
+        @test G.bounded_value((-Inf, 2.0), 0.7) == 2.0 - exp(0.7)
+        # d nll / dz through c3 = exp(z) matches finite differences of the composed function
+        p = [3.7, 0.95, 0.9, 0.01, 0.2, 1.1, 0.8, 0.3, 0.7, -0.6, 0.15, 0.9, 1.2, 0.25, 0.6]
+        b = (0.0, Inf)
+        nll_z(z) = collapse_nll([Rc, Mc], :dual_gp, [p[1:2]; G.bounded_value(b, z); p[4:end]]; need_grad = false)[1]
+        z = G.bounded_coord(b, p[3])
+        _, g = collapse_nll([Rc, Mc], :dual_gp, p)
+        h = 1e-6
+        @test G.bounded_chain(b, z, g[3]) ≈ (nll_z(z + h) - nll_z(z - h)) / 2h rtol = 1e-5
+        # one-sided c3 > 0 fit recovers the synthetic critical point
+        st = collapse_start([(c2_init = -0.5, theta3_init = 0.2)]; correction = :dual_gp, Tc_init = 3.72, c1_init = 0.9, c3_init = 1.0)
+        f = fit_collapse([Mc], st; bounds = (c3 = (0.0, Inf),))
+        @test f.ok && f.params[3] > 0
+        @test abs(f.params[1] - 3.75) < 0.02
+        @test f.params[4] ≈ -0.7 atol = 0.05
     end
 
     @testset "two-step Y(R) collapse (Tc = 0, c1 = 0 fixed)" begin

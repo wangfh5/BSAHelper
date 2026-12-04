@@ -32,7 +32,8 @@ Configuration of a BSA collapse fit.
   requires `use_mc = false` — use `:cli` when HMC errors are needed.
   `correction` picks the Form-1 kernel (`:dual_gp` = `new_bfss-rs -f 1`; `:corr0`,
   `:corr1`, `:corr1u` = simplified power-law corrections); `bounds` optionally limits the
-  shared parameters, e.g. `(Tc = (2.5, 4.5), c1 = (0.1, 4.0))` (unbounded by default);
+  shared parameters, e.g. `(Tc = (2.5, 4.5), c1 = (0.1, 4.0))` or one-sided `(c3 = (0.0, Inf),)`
+  (unbounded by default);
   `max_iter`/`g_tol` control the optimiser.
 
 `xscale` sets the range of the emitted scaling-function grid (1.0 = largest-L range).

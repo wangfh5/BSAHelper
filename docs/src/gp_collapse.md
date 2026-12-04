@@ -37,7 +37,7 @@ scaling_curve(fit, 2)      # 主导标度函数在输出网格上的均值与带
 ```
 
 - 两步法 $Y(R)$：令 `Tc_init = 0, Tc_fixed = true, c1_init = 0, c1_fixed = true`，`x` 传入 $R$。
-- 默认无边界；`bounds` 只可约束共享参数 `Tc`/`c1`/`c3`（logistic 重参数化）。单个无交叉单调观测量存在 $(T_c, c_2)$ 共线简并、似然沿脊线多峰，此时应给出物理边界。
+- 默认无边界；`bounds` 只可约束共享参数 `Tc`/`c1`/`c3`（双边 logistic 重参数化；允许一侧为 `Inf`，如 `c3 = (0.0, Inf)`，此时用指数映射 `c3 = lo + exp(z)`）。Form-1 的 Y 空间似然在 `c3 → −∞`（同时 `c2` 变负）方向无上界，建议 Form-1 至少给 `c3 = (0.0, Inf)`。单个无交叉单调观测量存在 $(T_c, c_2)$ 共线简并、似然沿脊线多峰，此时应给出物理边界。
 - 未使用的超参数自动固定（`:none` 的 θ3/θ4，`:corr0` 的 θ4），`n_free(fit)` 即模型的有效自由度。
 - 重构 / 剖面扫描：`evaluate_collapse(datasets, CollapseStart(correction, p, mask))` 不做优化、保留原拟合的 `mask` 以计算自由度。
 
