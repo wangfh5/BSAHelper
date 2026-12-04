@@ -279,6 +279,14 @@ end
         @test meta["fit_n_freeparams"] == 5 && meta["n_freeparams"] == 0
         @test !haskey(meta, "chi2_eff") && haskey(meta, "chi2")
         @test haskey(phys, "Uc") && meta["p0"] == (res.param_means["Tc"], res.param_stds["Tc"])
+
+        # With x errors and eta_phi (the inputs that used to trigger the chi2_eff /
+        # sigma_xy injection), only the xerr column is added; no χ² is injected.
+        pRx = BSAProblem(name = "Rx", L_values = [8, 12, 16, 24], data = insertcols(df, :dU => fill(1e-3, nrow(df))),
+                         x_col = :U, y_col = :R, y_err_col = :dR, x_err_col = :dU)
+        meta, sec, _ = prepare_bootstrap_plot_data(pRx, res, JULIA_CFG0; base_params = centerR, eta_type = :eta_phi)
+        @test size(sec[1], 2) == 8 && all(>(0), sec[1][:, end])
+        @test haskey(meta, "chi2") && !haskey(meta, "chi2_eff") && !haskey(meta, "sigma_xy")
     end
 end
 
