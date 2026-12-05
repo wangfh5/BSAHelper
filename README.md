@@ -4,8 +4,10 @@
 
 A small Julia helper package for Bayesian Scaling Analysis (BSA) finite-size-scaling collapses.
 It ships a pure-Julia, in-memory, thread-safe Gaussian-process collapse solver (`GPCollapse`, `BSAConfig(backend=:julia)`) — single-observable fits and multi-observable joint collapses (shared `Tc, c1[, c3]`), Form-0, Form-1 dual GP, and simplified `corr0`/`corr1`/`corr1u` corrections — and keeps the interface to the external BSA executable (`backend=:cli`, the default).
+
 It also runs window-joint bootstraps of sliding-window collapses (`window_joint_bootstrap`): every replicate refits all windows on one resample, keeping the window-to-window covariance.
 `BootstrapStats` adds collapse-independent bootstrap statistics: correlated Gaussian resampling, delta-method error propagation and linear GLS with a frozen precision matrix.
+This covariance-aware sliding-window workflow was developed for, and is described in, F.-H. Wang *et al.*, *Resolving Quantum Criticality in the Honeycomb Hubbard Model*, [arXiv:2602.03656](https://arxiv.org/abs/2602.03656); please cite it if you use these tools.
 
 ## Requirements
 
