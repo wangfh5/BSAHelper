@@ -28,7 +28,7 @@ using Base.Threads
 using JLD2
 using ProgressMeter
 
-using ..GPCollapse: CollapseDataset, collapse_param_names
+using ..GPCollapse: CollapseDataset, CollapseStart, collapse_param_names, evaluate_collapse
 import ..BSACore
 using ..BSACore: BSAConfig, BSAParameters
 using ..BootstrapStats: gls_line_bootstrap
@@ -105,30 +105,70 @@ One collapse fit of a window-joint bootstrap: observable `y` against `x` (keys o
 resampled point table), errors `yerr` (a key of the resampled table, or a fixed vector over
 the whole point table), start `start::BSAParameters`, and optional uniform start jitter
 `jitter` (`*_init` field => radius).
+
+**Joint collapse** of several observables against one `x` (shared `Tc`, `c1`[, `c3`], one
+`c2` and one GP per observable): give `y` as a vector of keys, `yerr` as a vector with one
+entry (key or fixed vector) per observable, and `start` as a vector of `BSAParameters`, one
+per observable — entry `d` gives `c2` and θ of observable `d`; the shared parameters come
+from the first entry (`bsa_collapse_start`).
+The parameters are then named as in [`run_param_names`](@ref)`(cfg, length(y))`
+(`Tc`, `c1`, `c2_0`, `theta0_0`, …, `c2_1`, …). In a joint fit, each jittered field gets one
+draw, applied to every entry whose matching `_fixed` flag (`theta_fixed` for θ) is unset.
+
+`start` may also be a function `window::FitWindow -> start` (e.g. a different `Tc_init` on
+small windows); it is called for every fit and every reconstruction of that window.
 """
 struct CollapseFitSpec
     x::Symbol
-    y::Symbol
-    yerr::Union{Symbol,Vector{Float64}}
-    start::BSAParameters
+    y::Union{Symbol,Vector{Symbol}}
+    yerr::Union{Symbol,Vector{Float64},Vector{Union{Symbol,Vector{Float64}}}}
+    start::Union{BSAParameters,Vector{BSAParameters},Function}
     jitter::Dict{Symbol,Float64}
 end
 
-function CollapseFitSpec(; x::Symbol, y::Symbol, yerr, start::BSAParameters,
+function CollapseFitSpec(; x::Symbol, y::Union{Symbol,AbstractVector{Symbol}}, yerr,
+                         start::Union{BSAParameters,AbstractVector{BSAParameters},Function},
                          jitter::AbstractDict = Dict{Symbol,Float64}())
     fields = fieldnames(BSAParameters)
     for (f, r) in jitter
         f in fields && endswith(String(f), "_init") || throw(ArgumentError("cannot jitter $f"))
         r >= 0 || throw(ArgumentError("jitter radius of $f must be ≥ 0"))
     end
-    e = yerr isa Symbol ? yerr : Float64.(collect(yerr))
-    return CollapseFitSpec(x, y, e, start, Dict{Symbol,Float64}(jitter))
+    if y isa Symbol
+        start isa AbstractVector && throw(ArgumentError("a single observable takes one BSAParameters start"))
+        e = yerr isa Symbol ? yerr : Float64.(collect(yerr))
+        return CollapseFitSpec(x, y, e, start, Dict{Symbol,Float64}(jitter))
+    end
+    n = length(y)
+    n >= 2 || throw(ArgumentError("a joint fit needs at least two observables; give y as a Symbol for one"))
+    yerr isa AbstractVector && length(yerr) == n && all(e -> e isa Symbol || e isa AbstractVector{<:Real}, yerr) ||
+        throw(ArgumentError("a joint fit takes one yerr (key or vector) per observable"))
+    start isa Function || start isa AbstractVector && length(start) == n ||
+        throw(ArgumentError("a joint fit takes one BSAParameters start per observable"))
+    e = Union{Symbol,Vector{Float64}}[v isa Symbol ? v : Float64.(collect(v)) for v in yerr]
+    s = start isa Function ? start : collect(BSAParameters, start)
+    return CollapseFitSpec(x, collect(Symbol, y), e, s, Dict{Symbol,Float64}(jitter))
+end
+
+"""Number of observables of `spec` (1 unless it is a joint fit)."""
+n_datasets(spec::CollapseFitSpec) = spec.y isa Symbol ? 1 : length(spec.y)
+
+# Start of `spec` on `window` (BSAParameters, or one per observable for a joint fit).
+function window_start(spec::CollapseFitSpec, window::FitWindow)
+    spec.start isa Function || return spec.start
+    s = spec.start(window)
+    ok = spec.y isa Symbol ? s isa BSAParameters : s isa AbstractVector{BSAParameters} && length(s) == length(spec.y)
+    ok || throw(ArgumentError("start($(window.Lmin)–$(window.Lmax)) does not match the observables $(spec.y)"))
+    return s
 end
 
 """
     jitter_start(start, jitter, rng) -> BSAParameters
+    jitter_start(starts::AbstractVector{BSAParameters}, jitter, rng) -> Vector{BSAParameters}
 
-`start` with each `*_init` field of `jitter` shifted uniformly within ±radius.
+`start` with each `*_init` field of `jitter` shifted uniformly within ±radius. For the
+per-observable starts of a joint fit, each field gets one draw, applied to every start
+in which that field is free.
 """
 function jitter_start(start::BSAParameters, jitter::AbstractDict, rng::AbstractRNG)
     isempty(jitter) && return start
@@ -136,12 +176,24 @@ function jitter_start(start::BSAParameters, jitter::AbstractDict, rng::AbstractR
     return BSACore.update_parameters(start; shifts...)
 end
 
-"""
-    run_param_names(cfg) -> Vector{String}
+function jitter_start(starts::AbstractVector{BSAParameters}, jitter::AbstractDict, rng::AbstractRNG)
+    isempty(jitter) && return starts
+    shifts = [f => (2 * rand(rng) - 1) * r for (f, r) in sort!(collect(jitter); by = first)]
+    fixed_flag(f) = startswith(String(f), "theta") ? :theta_fixed : Symbol(replace(String(f), "_init" => "_fixed"))
+    return [BSACore.update_parameters(s; (f => getfield(s, f) + d for (f, d) in shifts if !getfield(s, fixed_flag(f)))...)
+            for s in starts]
+end
 
-Parameter names of a single-observable fit under `cfg` (`Tc`, `c1`, [`c3`,] `c2`, `theta0`, …).
 """
-run_param_names(cfg::BSAConfig) = collapse_param_names(BSACore.gp_correction(cfg), 1)
+    run_param_names(cfg, n_datasets = 1) -> Vector{String}
+    run_param_names(run::WindowJointRun, fit) -> Vector{String}
+
+Parameter names of a fit under `cfg`: for one observable `Tc`, `c1`, [`c3`,] `c2`,
+`theta0`, …; for a joint fit of `n_datasets` observables the shared ones once and the
+others with a 0-based observable suffix (`c2_0`, `theta0_0`, …, `c2_1`, …). With a run,
+the names stored for `fit`.
+"""
+run_param_names(cfg::BSAConfig, n_datasets::Integer = 1) = collapse_param_names(BSACore.gp_correction(cfg), n_datasets)
 
 """
     fit_windows(cfg, L, obs, spec, windows; rng = nothing) -> Matrix{Float64}
@@ -149,19 +201,26 @@ run_param_names(cfg::BSAConfig) = collapse_param_names(BSACore.gp_correction(cfg
 Fit `spec` on every window of the point table (`L`, `obs[key]`), returning a window ×
 parameter matrix ([`run_param_names`](@ref)); a row is `NaN` when the window has non-finite
 data or the fit fails. With `rng`, the start is jittered per window ([`jitter_start`](@ref)).
+A joint `spec` is fitted with `fit_bsa_collapse`
+on one dataset per observable.
 """
 function fit_windows(cfg::BSAConfig, L::AbstractVector{<:Real}, obs::AbstractDict{Symbol},
                      spec::CollapseFitSpec, windows::AbstractVector{FitWindow};
                      rng::Union{Nothing,AbstractRNG} = nothing)
-    x, y = obs[spec.x], obs[spec.y]
-    e = spec.yerr isa Symbol ? obs[spec.yerr] : spec.yerr
-    out = fill(NaN, length(windows), length(run_param_names(cfg)))
+    x = obs[spec.x]
+    ys = spec.y isa Symbol ? [spec.y] : spec.y
+    errs = spec.y isa Symbol ? [spec.yerr] : spec.yerr
+    y = [obs[k] for k in ys]
+    e = [k isa Symbol ? obs[k] : k for k in errs]
+    out = fill(NaN, length(windows), length(run_param_names(cfg, length(ys))))
     for (w, win) in enumerate(windows)
         r = win.rows
-        params = rng === nothing ? spec.start : jitter_start(spec.start, spec.jitter, rng)
-        all(isfinite, view(x, r)) && all(isfinite, view(y, r)) && all(isfinite, view(e, r)) || continue
-        data = CollapseDataset(L[r], x[r], y[r], e[r])
-        fit = BSACore.fit_bsa_collapse(cfg, [data], BSACore.bsa_collapse_start(cfg, params))
+        start = window_start(spec, win)
+        params = rng === nothing ? start : jitter_start(start, spec.jitter, rng)
+        all(isfinite, view(x, r)) && all(v -> all(isfinite, view(v, r)), y) && all(v -> all(isfinite, view(v, r)), e) ||
+            continue
+        data = [CollapseDataset(L[r], x[r], y[d][r], e[d][r]) for d in eachindex(ys)]
+        fit = BSACore.fit_bsa_collapse(cfg, data, BSACore.bsa_collapse_start(cfg, params))
         fit.ok && (out[w, :] .= fit.params)
     end
     return out
@@ -179,6 +238,9 @@ Results of a window-joint bootstrap. `params[fit]` is replicate × window × par
 parameter fit of the unresampled table (absent when not fitted). `fingerprint` is the
 caller's identifier of the input data and fit settings; runs are only resumed or merged
 when it matches. `meta` carries free-form provenance.
+
+`param_names` are the parameters of a single-observable fit; joint fits have theirs in
+`fit_param_names[fit]` (see [`run_param_names`](@ref)).
 """
 struct WindowJointRun
     fits::Vector{Symbol}
@@ -190,18 +252,27 @@ struct WindowJointRun
     nominal::Dict{Symbol,Matrix{Float64}}
     done::BitVector
     meta::Dict{String,Any}
+    fit_param_names::Dict{Symbol,Vector{String}}
 end
+
+WindowJointRun(fits, windows, param_names, master_seed, fingerprint, params, nominal, done, meta) =
+    WindowJointRun(fits, windows, param_names, master_seed, fingerprint, params, nominal, done, meta,
+                   Dict{Symbol,Vector{String}}())
 
 function WindowJointRun(fits::AbstractVector{Symbol}, windows::AbstractVector{FitWindow},
                         param_names::AbstractVector{<:AbstractString}, master_seed::Integer, n::Integer;
-                        fingerprint::AbstractString, meta::AbstractDict = Dict{String,Any}())
+                        fingerprint::AbstractString, meta::AbstractDict = Dict{String,Any}(),
+                        fit_param_names::AbstractDict = Dict{Symbol,Vector{String}}())
     n >= 1 || throw(ArgumentError("n must be ≥ 1"))
     allunique(fits) || throw(ArgumentError("fit names must be unique"))
-    params = Dict(f => fill(NaN, n, length(windows), length(param_names)) for f in fits)
+    fpn = Dict{Symbol,Vector{String}}(f => String.(v) for (f, v) in fit_param_names)
+    params = Dict(f => fill(NaN, n, length(windows), length(get(fpn, f, param_names))) for f in fits)
     return WindowJointRun(collect(fits), collect(windows), String.(param_names), Int(master_seed),
                           String(fingerprint), params, Dict{Symbol,Matrix{Float64}}(), falses(n),
-                          Dict{String,Any}(meta))
+                          Dict{String,Any}(meta), fpn)
 end
+
+run_param_names(run::WindowJointRun, fit::Symbol) = get(run.fit_param_names, fit, run.param_names)
 
 """Number of replicates the run was set up for (done or not)."""
 n_replicates(run::WindowJointRun) = length(run.done)
@@ -212,8 +283,9 @@ n_replicates(run::WindowJointRun) = length(run.done)
 Replicate × window samples of parameter `param` (e.g. `"Tc"`, `"c2"`) of `fit`.
 """
 function window_samples(run::WindowJointRun, fit::Symbol, param::AbstractString)
-    j = findfirst(==(param), run.param_names)
-    j === nothing && throw(ArgumentError("unknown parameter $param; have $(run.param_names)"))
+    names = run_param_names(run, fit)
+    j = findfirst(==(param), names)
+    j === nothing && throw(ArgumentError("unknown parameter $param of $fit; have $names"))
     return run.params[fit][:, :, j]
 end
 
@@ -226,7 +298,8 @@ end
 # parameters, master seed and input fingerprint. The replicate count may differ.
 function check_compatible(a::WindowJointRun, b::WindowJointRun)
     for (field, what) in ((:fits, "fits"), (:windows, "windows"), (:param_names, "parameters"),
-                          (:master_seed, "master seed"), (:fingerprint, "input fingerprint"))
+                          (:fit_param_names, "joint-fit parameters"), (:master_seed, "master seed"),
+                          (:fingerprint, "input fingerprint"))
         getfield(a, field) == getfield(b, field) ||
             throw(ArgumentError("runs differ in $what: $(repr(getfield(a, field))) vs $(repr(getfield(b, field)))"))
     end
@@ -244,24 +317,25 @@ function resized(run::WindowJointRun, n::Integer)
         params[fit] = b
     end
     return WindowJointRun(run.fits, run.windows, run.param_names, run.master_seed, run.fingerprint, params,
-                          copy(run.nominal), [run.done; falses(n - n0)], copy(run.meta))
+                          copy(run.nominal), [run.done; falses(n - n0)], copy(run.meta), copy(run.fit_param_names))
 end
 
 const RUN_FORMAT = "BSAHelper.WindowJointRun"
-const RUN_VERSION = 1
+const RUN_VERSION = 1    # version 2: also `fit_param_names/<fit>` (written only by runs with joint fits)
 
 """
     save_run(path, run)
 
 Write `run` to a JLD2 file as plain arrays (no Julia types), atomically (temporary file +
-rename), so an interrupted write never corrupts an existing checkpoint.
+rename), so an interrupted write never corrupts an existing checkpoint. Runs with joint
+fits are written as version 2 (adds their parameter names); others as version 1.
 """
 function save_run(path::AbstractString, run::WindowJointRun)
     tmp = string(path, ".tmp-", getpid(), "-", objectid(run))
     try
         jldopen(tmp, "w") do f
             f["format"] = RUN_FORMAT
-            f["version"] = RUN_VERSION
+            f["version"] = isempty(run.fit_param_names) ? RUN_VERSION : 2
             f["fits"] = String.(run.fits)
             f["Lmin"] = [w.Lmin for w in run.windows]
             f["Lmax"] = [w.Lmax for w in run.windows]
@@ -274,6 +348,7 @@ function save_run(path::AbstractString, run::WindowJointRun)
             for fit in run.fits
                 f["params/$fit"] = run.params[fit]
                 haskey(run.nominal, fit) && (f["nominal/$fit"] = run.nominal[fit])
+                haskey(run.fit_param_names, fit) && (f["fit_param_names/$fit"] = run.fit_param_names[fit])
             end
         end
         # rename(2) replaces `path` atomically; `mv(...; force = true)` would delete it first.
@@ -293,13 +368,15 @@ Read a run written by [`save_run`](@ref).
 function load_run(path::AbstractString)
     jldopen(path, "r") do f
         (haskey(f, "format") && f["format"] == RUN_FORMAT) || throw(ArgumentError("$path is not a WindowJointRun file"))
-        f["version"] == RUN_VERSION || throw(ArgumentError("unsupported WindowJointRun version $(f["version"])"))
+        f["version"] in (RUN_VERSION, 2) || throw(ArgumentError("unsupported WindowJointRun version $(f["version"])"))
         fits = Symbol.(f["fits"])
         windows = [FitWindow(a, b, r) for (a, b, r) in zip(f["Lmin"], f["Lmax"], f["rows"])]
         nominal = Dict{Symbol,Matrix{Float64}}(fit => f["nominal/$fit"] for fit in fits if haskey(f, "nominal/$fit"))
         params = Dict{Symbol,Array{Float64,3}}(fit => f["params/$fit"] for fit in fits)
+        fpn = Dict{Symbol,Vector{String}}(fit => f["fit_param_names/$fit"] for fit in fits
+                                          if haskey(f, "fit_param_names/$fit"))
         return WindowJointRun(fits, windows, f["param_names"], f["master_seed"], f["fingerprint"], params,
-                              nominal, BitVector(f["done"]), f["meta"])
+                              nominal, BitVector(f["done"]), f["meta"], fpn)
     end
 end
 
@@ -343,6 +420,8 @@ Window-joint bootstrap. Replicate `k` draws `obs = resample(replicate_rng(master
 (a `Dict{Symbol,Vector{Float64}}` aligned with the size column `L`) and fits every
 `specs[fit]::CollapseFitSpec` on every window with that same `obs` ([`fit_windows`](@ref)).
 Start jitter, if any, uses `replicate_rng(master_seed, k; stream = 1)`.
+Joint fits (several observables) are fitted on the same `obs`; their parameters are named
+by [`run_param_names`](@ref)`(run, fit)`.
 
 - `fingerprint` identifies the input data and fit settings (e.g. a hash of the primitive
   file and the fit configuration); it is stored with the run.
@@ -366,8 +445,9 @@ function window_joint_bootstrap(resample, specs::AbstractDict{Symbol,CollapseFit
                                 progress::Bool = true)
     fits = sort!(collect(keys(specs)))
     names = run_param_names(cfg)
+    fit_param_names = Dict(f => run_param_names(cfg, n_datasets(specs[f])) for f in fits if n_datasets(specs[f]) > 1)
     all(k -> 1 <= k <= n, reps) || throw(ArgumentError("reps must lie in 1:$n"))
-    run = WindowJointRun(fits, windows, names, master_seed, n; fingerprint, meta)
+    run = WindowJointRun(fits, windows, names, master_seed, n; fingerprint, meta, fit_param_names)
     if resume !== nothing
         n >= n_replicates(resume) || throw(ArgumentError("resume run has more than n = $n replicates"))
         run = merge_runs(resume, run)
@@ -496,7 +576,7 @@ is itself an observable, `sigma_x` and the same-point covariance `sigma_xy` (e.g
 - `fence`: IQR fence factor applied to each parameter before the mean and std; by default
   `10` for `cfg.scaling_form = 1` (long tails, several fit branches) and none for form 0.
 - ν is labelled with the mean and std of `1/c1` over the same replicates, not `1/mean(c1)`.
-- `N_free` is the number of free parameters of `spec.start` under `cfg`.
+- `N_free` is the number of free parameters of the start of `spec` on this window under `cfg`.
 
 Returns `nothing` when fewer than two replicates are finite or the evaluation fails; else
 `metadata`, `sections`, `phys_fmt` (ready for `plot_bsa_data_collapse`, whose title and
@@ -504,69 +584,145 @@ residual panel then use this χ²), `result::BootstrapResult`, `chi2`, `chi2red`
 `chi2red_y_only`, `n_points`, `n_free`, `n_finite`, `n_done`, `Lmin`, `Lmax`. In `metadata`,
 `"chi2_eff"`/`"chi2red_eff"` hold this χ² and χ²_red, `"sigma_xy"` the scaled σ_XY, and the
 model's own y-only χ² is kept only as `"chi2_y_only"`.
+
+**Joint fit** (`spec` with several observables): `points` is a vector with one such
+NamedTuple per observable (or a function `rows -> vector`), and `eta_type` may be a vector
+(one per observable). The GP is frozen at the replicate means with
+`evaluate_collapse` (for either backend);
+`metadata`, `sections` and `phys_fmt` are then vectors with one entry per observable, each in
+the single-observable layout (its parameters under their bare names), and `dataset_chi2`
+holds each observable's effective χ². `chi2` is their sum, `n_points` the total number of
+points, and `chi2red = chi2 / (n_points − n_free)` is the fit's χ²_red (also stored as
+`"chi2red_eff"` in every entry of `metadata`, while `"chi2_eff"` is the observable's own χ²).
+`result` holds the joint parameter names ([`run_param_names`](@ref)).
 """
 function reconstruct_collapse(run::WindowJointRun, fit::Symbol, w::Integer, spec::CollapseFitSpec,
-                              cfg::BSAConfig, L::AbstractVector{<:Real}, points::Union{NamedTuple,Function};
+                              cfg::BSAConfig, L::AbstractVector{<:Real}, points::Union{NamedTuple,AbstractVector,Function};
                               fence::Union{Nothing,Real} = cfg.scaling_form == 1 ? 10.0 : nothing,
-                              critical_param_name::AbstractString = "Uc", eta_type::Symbol = :none)
+                              critical_param_name::AbstractString = "Uc",
+                              eta_type::Union{Symbol,AbstractVector{Symbol}} = :none)
     win = run.windows[w]
     rows = win.rows
-    pts = points isa Function ? points(rows) : map(v -> v === nothing ? nothing : v[rows], points)
-    sigma_x = get(pts, :sigma_x, nothing)
-    sigma_xy_point = get(pts, :sigma_xy, nothing)
-    (sigma_x === nothing) == (sigma_xy_point === nothing) ||
-        throw(ArgumentError("give both sigma_x and sigma_xy (x axis is an observable) or neither (coupling axis)"))
+    n_ds = n_datasets(spec)
+    in_window(p) = map(v -> v === nothing ? nothing : v[rows], p)
+    pts = points isa Function ? points(rows) : points isa NamedTuple ? in_window(points) : in_window.(points)
+    pts_list = pts isa NamedTuple ? [pts] : pts
+    length(pts_list) == n_ds && (n_ds == 1) == (pts isa NamedTuple) ||
+        throw(ArgumentError("$fit has $n_ds observable(s): give points as one NamedTuple per observable"))
+    for p in pts_list
+        (get(p, :sigma_x, nothing) === nothing) == (get(p, :sigma_xy, nothing) === nothing) ||
+            throw(ArgumentError("give both sigma_x and sigma_xy (x axis is an observable) or neither (coupling axis)"))
+    end
+    etas = eta_type isa Symbol ? fill(eta_type, n_ds) : eta_type
+    length(etas) == n_ds || throw(ArgumentError("give one eta_type per observable"))
 
+    names = run_param_names(run, fit)
     P = run.params[fit][:, w, :]
     finite = [k for k in axes(P, 1) if run.done[k] && all(isfinite, view(P, k, :))]
     length(finite) >= 2 || return nothing
     P = P[finite, :]
     kept(v) = fence === nothing ? v : iqr_fence_filter(v; k = fence, min_n = 8).filtered
-    names = run.param_names
     result = BootstrapResult(Dict(n => mean(kept(P[:, j])) for (j, n) in enumerate(names)),
                              Dict(n => std(kept(P[:, j])) for (j, n) in enumerate(names)),
                              length(finite), count(run.done),
                              [Dict(n => P[k, j] for (j, n) in enumerate(names)) for k in axes(P, 1)])
 
     Lw = L[rows]
-    rec = BSABootstrap.evaluate_at_means(Lw, pts.x, pts.y, pts.sigma_y, result, cfg; base_params = spec.start)
-    rec === nothing && return nothing
-    metadata, sections = rec
-
-    sigma_xy = nothing
-    if sigma_x !== nothing
-        # x errors and σ_XY in the scaled coordinates of each row: X → L^c1 x, Y → Y / L^c2 (= E/dy)
-        col = scaled_columns(get(metadata, "form", 0))
-        scaled = sections[1]
-        c1 = result.param_means["c1"]
-        xerr, sigma_xy = zeros(size(scaled, 1)), zeros(size(scaled, 1))
-        for r in axes(scaled, 1)
-            Lr = scaled[r, col.L]
-            cand = findall(==(Lr), Lw)
-            i = cand[argmin(abs.(pts.x[cand] .- scaled[r, col.x]))]
-            xerr[r] = sigma_x[i] * Lr^c1
-            sigma_xy[r] = sigma_xy_point[i] * Lr^c1 * scaled[r, 3] / scaled[r, col.dy]
-        end
-        sections[1] = hcat(scaled, xerr)
-        metadata["sigma_xy"] = sigma_xy
+    start = window_start(spec, win)
+    if n_ds == 1
+        rec = BSABootstrap.evaluate_at_means(Lw, pts.x, pts.y, pts.sigma_y, result, cfg; base_params = start)
+        rec === nothing && return nothing
+        outputs = [rec]
+        results = [result]
+        n_free = rec[1]["fit_n_freeparams"]
+    else
+        joint = joint_at_means(cfg, Lw, pts_list, result, names, start)
+        joint === nothing && return nothing
+        (; outputs, results, n_free) = joint
     end
 
-    chi2 = BSACore.effective_chi2(metadata, sections; sigma_xy)
-    n_points = metadata["n_points"]
-    n_free = metadata["fit_n_freeparams"]
+    c1 = result.param_means["c1"]
+    dataset_chi2, chi2_y = Float64[], Float64[]
+    for ((metadata, sections), p) in zip(outputs, pts_list)
+        sigma_xy = add_x_errors!(metadata, sections, c1, Lw, p)
+        push!(dataset_chi2, BSACore.effective_chi2(metadata, sections; sigma_xy))
+        push!(chi2_y, pop!(metadata, "chi2", NaN))
+        metadata["chi2_y_only"] = chi2_y[end]
+        metadata["chi2_eff"] = dataset_chi2[end]
+    end
+    chi2, chi2_y_only = sum(dataset_chi2), sum(chi2_y)
+    n_points = sum(m["n_points"] for (m, _) in outputs)
     dof = n_points - n_free
-    chi2_y_only = pop!(metadata, "chi2", NaN)
-    metadata["chi2_y_only"] = chi2_y_only
-    metadata["chi2_eff"] = chi2
-    metadata["chi2red_eff"] = chi2 / dof
+    foreach(((m, _),) -> m["chi2red_eff"] = chi2 / dof, outputs)
 
-    phys_fmt = BSABootstrap.extract_and_format_physical_params(result; critical_param_name, eta_type)
-    if haskey(phys_fmt, "nu")
-        nu = 1 ./ kept(P[:, findfirst(==("c1"), names)])
-        phys_fmt["nu"] = BSABootstrap.format_physical_params(Dict("nu" => (mean(nu), std(nu))), length(nu))["nu"]
+    phys_fmt = map(results, etas) do r, eta
+        pf = BSABootstrap.extract_and_format_physical_params(r; critical_param_name, eta_type = eta)
+        if haskey(pf, "nu")
+            nu = 1 ./ kept(P[:, findfirst(==("c1"), names)])
+            pf["nu"] = BSABootstrap.format_physical_params(Dict("nu" => (mean(nu), std(nu))), length(nu))["nu"]
+        end
+        pf
     end
-    return (; metadata, sections, phys_fmt, result, chi2, chi2red = chi2 / dof, chi2red_y_only = chi2_y_only / dof,
-            n_points, n_free, n_finite = length(finite), n_done = count(run.done), Lmin = win.Lmin, Lmax = win.Lmax)
+    common = (; result, chi2, chi2red = chi2 / dof, chi2red_y_only = chi2_y_only / dof, n_points, n_free,
+              n_finite = length(finite), n_done = count(run.done), Lmin = win.Lmin, Lmax = win.Lmax)
+    n_ds == 1 && return merge((; metadata = outputs[1][1], sections = outputs[1][2], phys_fmt = phys_fmt[1]), common)
+    return merge((; metadata = first.(outputs), sections = last.(outputs), phys_fmt, dataset_chi2), common)
+end
+
+# Joint fit frozen at the replicate means: per observable, the single-observable output layout
+# (`collapse_bsa_output`) with its parameters set to their mean ± std, and a `BootstrapResult`
+# under bare names; `n_free` of the window's start.
+function joint_at_means(cfg::BSAConfig, Lw, pts_list, result::BootstrapResult, names, start)
+    cs = BSACore.bsa_collapse_start(cfg, start)
+    values = [result.param_means[n] for n in names]
+    datasets = [CollapseDataset(Lw, p.x, p.y, p.sigma_y) for p in pts_list]
+    fit = evaluate_collapse(datasets, CollapseStart(cs.correction, values, cs.mask))
+    fit.ok || return nothing
+    pidx = BSACore.get_param_to_pidx_mapping(cfg.scaling_form)
+    outputs, results = Tuple{Dict{String,Any},Vector{Matrix{Float64}}}[], BootstrapResult[]
+    for d in eachindex(datasets)
+        out = try
+            BSACore.collapse_bsa_output(fit; dataset = d, xscale = cfg.xscale)
+        catch err
+            err isa ArgumentError || rethrow()
+            return nothing
+        end
+        metadata, sections = out
+        metadata["fit_n_freeparams"] = count(cs.mask)
+        # bare name ("c2") => joint name ("c2_0") of this observable's parameters
+        joint_name = Dict(b => (b in names ? b : "$(b)_$(d - 1)") for b in keys(pidx))
+        filter!(((b, n),) -> n in names, joint_name)
+        for (b, n) in joint_name
+            metadata[pidx[b]] = (result.param_means[n], result.param_stds[n])
+        end
+        push!(outputs, (metadata, sections))
+        push!(results, BootstrapResult(Dict(b => result.param_means[n] for (b, n) in joint_name),
+                                       Dict(b => result.param_stds[n] for (b, n) in joint_name),
+                                       result.n_success, result.n_trials,
+                                       [Dict(b => s[n] for (b, n) in joint_name) for s in result.bootstrap_samples]))
+    end
+    return (; outputs, results, n_free = count(cs.mask))
+end
+
+# For a fit whose x axis is an observable (`p.sigma_x` given), append the x errors in scaled
+# coordinates (X → L^c1 x, Y → Y / L^c2 = E/dy) to the scaled data and return the scaled σ_XY
+# (also stored as `metadata["sigma_xy"]`); `nothing` for a coupling axis.
+function add_x_errors!(metadata, sections, c1, Lw, p)
+    sigma_x = get(p, :sigma_x, nothing)
+    sigma_x === nothing && return nothing
+    col = scaled_columns(get(metadata, "form", 0))
+    scaled = sections[1]
+    xerr, sigma_xy = zeros(size(scaled, 1)), zeros(size(scaled, 1))
+    for r in axes(scaled, 1)
+        Lr = scaled[r, col.L]
+        cand = findall(==(Lr), Lw)
+        i = cand[argmin(abs.(p.x[cand] .- scaled[r, col.x]))]
+        xerr[r] = sigma_x[i] * Lr^c1
+        sigma_xy[r] = p.sigma_xy[i] * Lr^c1 * scaled[r, 3] / scaled[r, col.dy]
+    end
+    sections[1] = hcat(scaled, xerr)
+    metadata["sigma_xy"] = sigma_xy
+    return sigma_xy
 end
 
 """
@@ -576,7 +732,9 @@ Write a [`reconstruct_collapse`](@ref) result to JLD2 under the keys the plottin
 read — `bootstrap_result`, `plot_metadata`, `plot_data_sections`, `phys_fmt`,
 `fss_provenance` (which also records `chi2red`, `chi2red_y_only` and the χ²_red
 definition) — using plain containers only (no BSAHelper types), so the file can be read
-without reconstructing Julia types. [`load_reconstruction`](@ref) restores them.
+without reconstructing Julia types. [`load_reconstruction`](@ref) restores them. For a joint
+fit, `plot_metadata`, `plot_data_sections` and `phys_fmt` are vectors (one entry per
+observable) and `fss_provenance` also records `dataset_chi2`.
 """
 function save_reconstruction(path::AbstractString, rec; provenance::AbstractDict = Dict{String,Any}())
     prov = merge(Dict{String,Any}(provenance),
@@ -584,18 +742,22 @@ function save_reconstruction(path::AbstractString, rec; provenance::AbstractDict
                                   "n_finite" => rec.n_finite, "n_done" => rec.n_done,
                                   "chi2red_definition" => "sigma_eff^2 = sigma_Y^2 + F'^2 sigma_X^2 - 2 F' sigma_XY, " *
                                                           "divided by N_data - N_free"))
+    haskey(rec, :dataset_chi2) && (prov["dataset_chi2"] = rec.dataset_chi2)
     r = rec.result
     result = Dict{String,Any}("param_means" => Dict{String,Float64}(r.param_means),
                               "param_stds" => Dict{String,Float64}(r.param_stds),
                               "n_success" => r.n_success, "n_trials" => r.n_trials,
                               "bootstrap_samples" => [Dict{String,Float64}(d) for d in r.bootstrap_samples])
-    phys = Dict{String,Dict{String,Any}}(
+    plain_phys(pf) = Dict{String,Dict{String,Any}}(
         key => merge(Dict{String,Any}(String(f) => getfield(nt, f) for f in keys(nt)),
                      Dict{String,Any}("fields" => String.(collect(keys(nt)))))
-        for (key, nt) in rec.phys_fmt)
+        for (key, nt) in pf)
+    joint = rec.metadata isa AbstractVector
+    each(f, v) = joint ? map(f, v) : f(v)
     jldsave(path; format = "BSAHelper.Reconstruction", version = 1, bootstrap_result = result,
-            plot_metadata = Dict{String,Any}(rec.metadata), plot_data_sections = Vector{Matrix{Float64}}(rec.sections),
-            phys_fmt = phys, fss_provenance = prov)
+            plot_metadata = each(Dict{String,Any}, rec.metadata),
+            plot_data_sections = each(Vector{Matrix{Float64}}, rec.sections),
+            phys_fmt = each(plain_phys, rec.phys_fmt), fss_provenance = prov)
     return path
 end
 
@@ -603,16 +765,17 @@ end
     load_reconstruction(path) -> NamedTuple
 
 Read a file written by [`save_reconstruction`](@ref): `result::BootstrapResult`, `metadata`,
-`sections`, `phys_fmt` (as `plot_bsa_data_collapse` expects), `provenance`, `chi2red`,
-`chi2red_y_only`.
+`sections`, `phys_fmt` (as `plot_bsa_data_collapse` expects; vectors for a joint fit),
+`provenance`, `chi2red`, `chi2red_y_only`.
 """
 function load_reconstruction(path::AbstractString)
     f = JLD2.load(path)
     get(f, "format", "") == "BSAHelper.Reconstruction" || throw(ArgumentError("$path was not written by save_reconstruction"))
     r = f["bootstrap_result"]
     result = BootstrapResult(r["param_means"], r["param_stds"], r["n_success"], r["n_trials"], r["bootstrap_samples"])
-    phys_fmt = Dict{String,NamedTuple}(
-        key => NamedTuple{Tuple(Symbol.(d["fields"]))}(Tuple(d[k] for k in d["fields"])) for (key, d) in f["phys_fmt"])
+    named(pf) = Dict{String,NamedTuple}(
+        key => NamedTuple{Tuple(Symbol.(d["fields"]))}(Tuple(d[k] for k in d["fields"])) for (key, d) in pf)
+    phys_fmt = f["phys_fmt"] isa AbstractVector ? map(named, f["phys_fmt"]) : named(f["phys_fmt"])
     prov = f["fss_provenance"]
     return (; result, metadata = f["plot_metadata"], sections = f["plot_data_sections"], phys_fmt, provenance = prov,
             chi2red = prov["chi2red"], chi2red_y_only = prov["chi2red_y_only"])
