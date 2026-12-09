@@ -61,13 +61,19 @@ end
 
 """
     bsa_collapse_start(cfg, params) -> CollapseStart
+    bsa_collapse_start(cfg, params::AbstractVector) -> CollapseStart
 
 Translate single-dataset `BSAParameters` (or a NamedTuple of its fields) into the
-`GPCollapse` start vector for the kernel selected by `cfg`.
+`GPCollapse` start vector for the kernel selected by `cfg`. With a vector (one entry per
+dataset of a joint collapse), each entry gives its dataset's `c2` and θ; the shared
+`Tc`, `c1`, `c3` (values and `_fixed` flags) are taken from the first entry.
 """
-function bsa_collapse_start(cfg::BSAConfig, params)
-    p = ensure_parameters(params)
-    return GPCollapse.collapse_start([p]; correction = gp_correction(cfg),
+bsa_collapse_start(cfg::BSAConfig, params) = bsa_collapse_start(cfg, [params])
+
+function bsa_collapse_start(cfg::BSAConfig, params::AbstractVector)
+    ps = [ensure_parameters(q) for q in params]
+    p = first(ps)
+    return GPCollapse.collapse_start(ps; correction = gp_correction(cfg),
         Tc_init = p.Tc_init, c1_init = p.c1_init, c3_init = p.c3_init,
         Tc_fixed = p.Tc_fixed, c1_fixed = p.c1_fixed, c3_fixed = p.c3_fixed)
 end

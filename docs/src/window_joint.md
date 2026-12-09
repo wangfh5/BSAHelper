@@ -50,6 +50,23 @@ window_samples(run, :R_U, "Tc")    # 1000 × 窗口数，每行一个 replicate
 - checkpoint 用同目录临时文件加 rename 原子替换，写入中断不会丢失旧文件。
 - 误差 `yerr` 可以是固定向量（如由名义值协方差传播得到的 BSA 误差），也可以是重采样表中的键。
 - 初值抖动：`CollapseFitSpec(...; jitter = Dict(:Tc_init => 0.05))`，使用独立的随机流 `stream = 1`，不影响重采样。
+- 窗口相关的初值：`start` 可以是函数 `window::FitWindow -> start`（例如小窗口换一个 `Tc_init`），拟合与重建都按窗口调用。
+
+### 联合拟合（多个观测量）
+
+一个拟合项可以是多个观测量对同一 `x` 的联合坍缩：共享 `Tc`、`c1`（Form-1 还有 `c3`），每个观测量各有 `c2` 和独立的 GP。
+
+```julia
+:joint_R_m2 => CollapseFitSpec(x = :U, y = [:R, :m2], yerr = [dR, dm2],
+                               start = [BSAParameters(Tc_init = 3.8, c1_init = 0.9, c2_init = 0.0, c2_fixed = true),
+                                        BSAParameters(c2_init = -1.75)])
+```
+
+- `start` 每个观测量一项，给出该观测量的 `c2` 与 θ；共享参数取第一项。
+- 参数名：共享参数一份，其余带 0 起的观测量后缀：`Tc, c1, c2_0, theta0_0, …, c2_1, …`（`run_param_names(cfg, 2)`，或对已有结果 `run_param_names(run, fit)`）。`window_samples(run, :joint_R_m2, "c2_1")`、`window_estimates`、`window_gls` 照常使用。
+- 抖动：每个字段抽一次，作用于该字段未固定（对应 `_fixed` 或 `theta_fixed` 为假）的各项。
+- 存档：只有含联合拟合的 run 才额外写 `fit_param_names/<fit>`（version 2）；纯单观测量 run 的文件与以前完全相同。
+- 重建：`points` 每个观测量一个 NamedTuple（耦合轴省略 `sigma_x`/`sigma_xy`）；GP 在 replicate 均值处用 `evaluate_collapse` 冻结。返回的 `metadata`、`sections`、`phys_fmt` 为每个观测量一项的向量，`dataset_chi2` 为各观测量的 effective χ²；`chi2red = Σ χ²_eff / (N_data 总数 − N_free)`，也写入每项 metadata 的 `"chi2red_eff"`。`save_reconstruction`/`load_reconstruction` 相应地存取向量。
 
 ## 窗口统计与 GLS 外推
 
